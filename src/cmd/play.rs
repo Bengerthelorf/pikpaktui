@@ -33,8 +33,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let parent_id = client.resolve_path(&parent_path)?;
     let entry = super::find_entry(&client, &parent_id, &name)?;
 
-    let context = playback_context(&parent_path, &entry.name, &entry.id);
-    let options = client.file_info(&entry.id)?.play_options();
+    let mut context = playback_context(&parent_path, &entry.name, &entry.id);
+    let options = client.player_file_info(&entry.id)?.play_options();
+    context.owner = client.player_owner().map(str::to_owned);
     if options.is_empty() {
         return Err(anyhow!("no playable streams found for '{}'", name));
     }
@@ -123,6 +124,7 @@ fn playback_context(parent_path: &str, name: &str, id: &str) -> PlayContext {
         name: name.into(),
         path: format!("/{}", components.join("/")),
         id: id.into(),
+        owner: None,
     }
 }
 

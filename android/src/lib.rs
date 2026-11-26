@@ -103,6 +103,12 @@ pub extern "system" fn Java_com_snaix_pikpak_NativeClient_request(
 }
 
 fn error_payload(error: anyhow::Error) -> Value {
+    if error.is::<pikpak::PlaybackOwnerChanged>() {
+        return json!({"error": "The playback account has changed.", "code": "owner_changed"});
+    }
+    if error.is::<pikpak::PlaybackOwnerUnavailable>() {
+        return json!({"error": "This session has no stable playback account ID.", "code": "owner_unavailable"});
+    }
     if matches!(
         error.downcast_ref(),
         Some(pikpak::FolderStatsError::Cancelled)
@@ -189,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached"],
+                "capabilities": ["folder_index", "drive_search_cached", "playback_history"],
             }));
         }
         "folder_stats_begin" => {
@@ -320,13 +326,17 @@ fn dispatch(args: &Value) -> Result<Value> {
     let perform = || {
         let guard = interactive::read(&CLIENT)?;
         let client = guard.as_ref().ok_or(SignInRequired)?;
+        if op == "links" && args.get("owner").is_some() {
+            return client.with_playback_owner(required(args, "owner")?, || call(client, op, args));
+        }
         call(client, op, args)
     };
     // Directory browsing and previews have interactive deadlines. Transfers keep the
     // core's normal longer request timeout, including its range/resume checks.
     match op {
         "files" | "info" | "text" | "links" | "trash" | "starred" | "account" | "events"
-        | "tasks" | "shares" | "share_open" | "share_folder" => {
+        | "tasks" | "shares" | "share_open" | "share_folder" | "playback_owner"
+        | "playback_history" | "playback_progress" | "report_playback" => {
             interactive::with_deadline(Duration::from_secs(24), perform)
         }
         _ => perform(),
@@ -363,28 +373,22 @@ fn replace_client(slot: &mut Option<Arc<PikPak>>, next: Option<PikPak>) {
 fn initialize_session(path: PathBuf) -> Result<Value> {
     {
         let guard = interactive::read(&CLIENT)?;
-        if let Some(client) = guard
-            .as_ref()
-            .filter(|client| client.uses_session_path(&path))
+        if let Some(client) = guard.as_ref()
+            && let Some(exists) = client.initialized_session(&path)?
         {
-            return Ok(json!(client.load_session()?.is_some()));
+            return Ok(json!(exists));
         }
     }
     let mut guard = interactive::write(&CLIENT)?;
-    if guard
-        .as_ref()
-        .is_none_or(|client| !client.uses_session_path(&path))
+    if let Some(client) = guard.as_ref()
+        && let Some(exists) = client.initialized_session(&path)?
     {
-        let client = PikPak::with_session_path(path)?;
-        replace_client(&mut guard, Some(client));
+        return Ok(json!(exists));
     }
-    Ok(json!(
-        guard
-            .as_ref()
-            .ok_or(SignInRequired)?
-            .load_session()?
-            .is_some()
-    ))
+    let client = PikPak::with_session_path(path)?;
+    let session = client.load_session();
+    replace_client(&mut guard, Some(client));
+    Ok(json!(session?.is_some()))
 }
 
 fn call(client: &PikPak, op: &str, args: &Value) -> Result<Value> {
@@ -473,6 +477,28 @@ fn call(client: &PikPak, op: &str, args: &Value) -> Result<Value> {
             })
         }
         "events" => encode(client.events(100)?.events)?,
+        "playback_owner" => encode(client.playback_owner()?)?,
+        "playback_history" => {
+            let limit = args
+                .get("limit")
+                .map_or(Ok(100), |v| serde_json::from_value(v.clone()))?;
+            let token: Option<String> = serde_json::from_value(args["page_token"].clone())?;
+            encode(client.playback_history(required(args, "owner")?, limit, token.as_deref())?)?
+        }
+        "playback_progress" => encode(client.playback_progress(required(args, "owner")?, id()?)?)?,
+        "report_playback" => {
+            client.report_playback(
+                required(args, "owner")?,
+                id()?,
+                args["position_ms"]
+                    .as_i64()
+                    .context("invalid position_ms")?,
+                args["duration_ms"]
+                    .as_i64()
+                    .context("invalid duration_ms")?,
+            )?;
+            Value::Bool(true)
+        }
         "shares" => encode(client.list_shares()?)?,
         "share_create" => {
             let days = args["days"].as_i64().unwrap_or(-1);

@@ -208,6 +208,8 @@ pub struct EventsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub file_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<serde_json::Value>,
@@ -219,11 +221,32 @@ pub struct EventEntry {
     pub file_name: Option<String>,
     #[serde(default)]
     pub created_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_time: Option<String>,
     #[serde(default)]
     pub reference_resource: Option<EventRefResource>,
 }
 
 impl EventEntry {
+    pub fn playback_name(&self) -> Option<&str> {
+        self.reference_resource
+            .as_ref()
+            .and_then(|r| r.name.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.file_name.as_deref().filter(|s| !s.trim().is_empty()))
+    }
+
+    pub fn playback_updated_at(&self) -> Option<&str> {
+        self.updated_time
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.created_time
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
     pub fn display_name(&self) -> &str {
         self.file_name
             .as_deref()
@@ -231,16 +254,16 @@ impl EventEntry {
             .unwrap_or("?")
     }
 
-    pub fn playback_position(&self) -> Option<String> {
+    pub(super) fn seconds(&self, key: &str) -> Option<u64> {
         let params = self.params.as_ref()?;
-        let seconds = |key: &str| {
-            params[key]
-                .as_u64()
-                .or_else(|| params[key].as_str()?.parse::<u64>().ok())
-        };
+        let value = params.get(key)?;
+        value.as_u64().or_else(|| value.as_str()?.parse().ok())
+    }
+
+    pub fn playback_position(&self) -> Option<String> {
         let format_time = |n| format!("{}:{:02}", n / 60, n % 60);
-        let position = format_time(seconds("play_seconds")?);
-        Some(match seconds("play_duration") {
+        let position = format_time(self.seconds("play_seconds")?);
+        Some(match self.seconds("play_duration") {
             Some(total) => format!("{position}/{}", format_time(total)),
             None => position,
         })

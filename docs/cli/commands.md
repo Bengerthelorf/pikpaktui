@@ -665,7 +665,7 @@ pikpaktui starred --json
 
 ## events
 
-`pikpaktui events --play -J 50` — Show recently watched files.
+Run `pikpaktui events --play -J 50` to read up to 50 `TYPE_PLAY` records from PikPak’s cloud history as JSON. In the TUI, press uppercase `P` to open **Recently watched**.
 
 List recent file activity (uploads, downloads, deletions, etc.).
 
@@ -676,6 +676,7 @@ pikpaktui events [options] [limit]
 | Flag / Arg | Description |
 |------------|-------------|
 | `-J`, `--json` | JSON output |
+| `--play` | Only playback events (`TYPE_PLAY`) |
 | `<number>` | Max results (default: 20) |
 
 **Examples:**
@@ -685,6 +686,28 @@ pikpaktui events
 pikpaktui events 50
 pikpaktui events --json
 ```
+
+### Remote resume and progress reporting
+
+| Command | Standard output on success |
+|---------|----------------------------|
+| `pikpaktui events owner` | The signed-in account’s playback owner ID as plain text. |
+| `pikpaktui events progress FILE_ID --owner OWNER` | A JSON event with `position_ms` and `duration_ms`, or `null` if the file has no playback event. |
+| `pikpaktui events report FILE_ID POSITION_MS DURATION_MS --owner OWNER` | `true` when PikPak accepts the request. |
+
+Capture the owner when starting playback and keep it with the cloud file ID for that player session. Pass that pair to every lookup and delayed report. If the account changes, discard queued reports for the old session. Look up progress before starting the player and seek to `position_ms` when present.
+
+For an external player, configure a hook that reads its actual position and duration. The CLI and TUI pass the owner captured when resolving the playback link in `PIKPAKTUI_PLAY_OWNER` and the cloud file ID in `PIKPAKTUI_PLAY_ID`. Keep both with the hook. When the launch account has no stable ID, the owner variable is absent and the hook should skip reporting. Wrappers also receive `PIKPAKTUI_PLAY_NAME` and `PIKPAKTUI_PLAY_PATH`. The `player_args` placeholders are `{id}`, `{name}`, and `{path}`.
+
+Run the following command from the hook once the player supplies both times as integer milliseconds of at least 1000.
+
+```sh
+if [ -n "${PIKPAKTUI_PLAY_OWNER:-}" ]; then
+    pikpaktui events report "$PIKPAKTUI_PLAY_ID" "$position_ms" "$duration_ms" --owner "$PIKPAKTUI_PLAY_OWNER"
+fi
+```
+
+For each owner and file, send one report at a time. Keep the latest position, including backward seeks, and wait at least 6.5 seconds after a successful report before sending another. During PikPak’s cooldown a successful request can leave the previous cloud position in place.
 
 ---
 

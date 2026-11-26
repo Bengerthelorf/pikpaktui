@@ -85,6 +85,8 @@ player_args = ["--force-media-title={name}"]
 
 Each `player_args` element is one argument, including any spaces or quotes in the inserted value. `{name}`, `{path}`, and `{id}` expand to the original cloud filename, cloud file path, and file ID. Expansion happens once; unknown placeholders remain literal. The video URL is appended after `--`. No shell is invoked.
 
+A player hook can bind its resume data to the file and account that opened the stream using `PIKPAKTUI_PLAY_ID` and `PIKPAKTUI_PLAY_OWNER`. When the session has no stable account ID, the owner variable is unset. [Cloud playback commands](./cli/commands#events)
+
 A wrapper also receives `PIKPAKTUI_PLAY_NAME`, `PIKPAKTUI_PLAY_PATH`, and `PIKPAKTUI_PLAY_ID` in its child environment. The path is empty when a reliable cloud path is unavailable (for example, some special views); use the file ID in that case. A wrapper can set the title like this:
 
 ```sh

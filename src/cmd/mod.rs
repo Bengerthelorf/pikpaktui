@@ -403,15 +403,19 @@ pub fn command_help_text(cmd: &str) -> (&'static str, &'static str, String) {
             ),
         ),
         "events" => (
-            "events [--play] [-J] [limit]",
-            "List recent file events (--play filters playback history)",
+            "events [--play] [-J] [limit] | owner | progress FILE_ID --owner OWNER | report FILE_ID POSITION_MS DURATION_MS --owner OWNER",
+            "List recent activity or read and report cloud playback progress",
             format!(
                 "{B}OPTIONS:{R}\n\
                  {opt}  -J, --json       {d}Output as JSON{R}\n\
+                 {opt}  --play           {d}List cloud playback history{R}\n\
                  {opt}  <number>         {d}Limit results (default: 20){R}\n\
                  \n{B}EXAMPLES:{R}\n\
                  {ex}  pikpaktui events{R}\n\
-                 {ex}  pikpaktui events 50{R}\n",
+                 {ex}  pikpaktui events --play 50{R}\n\
+                 {ex}  pikpaktui events owner{R}\n\
+                 {ex}  pikpaktui events progress FILE_ID --owner OWNER{R}\n\
+                 {ex}  pikpaktui events report FILE_ID 115000 162000 --owner OWNER{R}\n",
                 opt = G,
                 d = D,
                 ex = D,

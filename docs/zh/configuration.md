@@ -86,6 +86,8 @@ player_args = ["--force-media-title={name}"]
 
 `player_args` 的每个元素都是一个独立参数，即使替换值包含空格或引号。`{name}`、`{path}`、`{id}` 分别替换为原始云端文件名、云端文件路径和文件 ID，只替换一次，未知占位符保留原样。视频 URL 追加在 `--` 后，不调用 shell 执行命令。
 
+播放器钩子可用 `PIKPAKTUI_PLAY_ID` 和 `PIKPAKTUI_PLAY_OWNER` 将续播进度绑定到打开链接时的文件和账号。会话缺少稳定账号 ID 时，子进程不会收到所有者变量。[云端播放记录命令](./cli/commands#events)
+
 包装脚本还会收到子进程环境变量 `PIKPAKTUI_PLAY_NAME`、`PIKPAKTUI_PLAY_PATH`、`PIKPAKTUI_PLAY_ID`。无法可靠确定云端路径时（例如部分特殊视图），路径为空，此时使用文件 ID。设置标题的脚本示例：
 
 ```sh

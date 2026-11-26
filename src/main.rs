@@ -116,7 +116,9 @@ fn cli_update_check(args: &[String]) -> Option<mpsc::Receiver<Option<String>>> {
             .iter()
             .take_while(|arg| arg.as_str() != "--")
             .any(|arg| arg == "--cached");
-    if skip || cached_read {
+    let player_hook = matches!(args, [cmd, action, ..]
+        if cmd == "events" && matches!(action.as_str(), "owner" | "progress" | "report"));
+    if skip || cached_read || player_hook {
         return None;
     }
 

@@ -6,6 +6,7 @@ pub(crate) struct PlayContext {
     pub name: String,
     pub path: String,
     pub id: String,
+    pub owner: Option<String>,
 }
 
 pub(crate) fn build_command(
@@ -48,6 +49,11 @@ pub(crate) fn build_command(
         .env("PIKPAKTUI_PLAY_NAME", &context.name)
         .env("PIKPAKTUI_PLAY_PATH", &context.path)
         .env("PIKPAKTUI_PLAY_ID", &context.id);
+    if let Some(owner) = &context.owner {
+        command.env("PIKPAKTUI_PLAY_OWNER", owner);
+    } else {
+        command.env_remove("PIKPAKTUI_PLAY_OWNER");
+    }
     Ok(command)
 }
 
@@ -62,6 +68,7 @@ mod tests {
             name: "--movie 'one' {path}.mkv".into(),
             path: "/TV Shows/--movie 'one' {path}.mkv".into(),
             id: "file-{name}".into(),
+            owner: None,
         };
         let command = build_command(
             "wrapper --legacy",
@@ -100,8 +107,14 @@ mod tests {
             name: String::new(),
             path: String::new(),
             id: "id".into(),
+            owner: None,
         };
         let command = build_command("  open -a IINA  ", &[], "url", &context).unwrap();
+        assert!(
+            command.get_envs().any(|(key, value)| {
+                key == OsStr::new("PIKPAKTUI_PLAY_OWNER") && value.is_none()
+            })
+        );
         assert_eq!(command.get_program(), OsStr::new("open"));
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -116,10 +129,15 @@ mod tests {
             name: "film\".mkv".into(),
             path: "/film\".mkv".into(),
             id: "id".into(),
+            owner: Some("alice".into()),
         };
         let before = std::env::var_os("PIKPAKTUI_PLAY_NAME");
         let command = build_command("mpv", &[], "url", &context).unwrap();
         let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env.get(OsStr::new("PIKPAKTUI_PLAY_OWNER")),
+            Some(&Some(OsStr::new("alice")))
+        );
         assert_eq!(
             env.get(OsStr::new("PIKPAKTUI_PLAY_NAME")),
             Some(&Some(OsStr::new("film\".mkv")))
@@ -142,6 +160,7 @@ mod tests {
             name: "--movie 'one' \"two\" $(printf injected) {path}.mkv".into(),
             path: "/TV Shows/数据 'one' \"two\" $(printf injected).mkv".into(),
             id: "file 'one' \"two\" $(printf injected) {name}".into(),
+            owner: None,
         };
         let url = "https://example.invalid/video path?name='one'&literal=$(printf injected)";
         // The shell program is fixed; all player data reaches it as positional

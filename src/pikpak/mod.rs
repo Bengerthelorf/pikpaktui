@@ -20,6 +20,9 @@ mod mutation;
 mod offline;
 #[cfg(test)]
 mod parity_tests;
+pub mod playback;
+mod playback_owner;
+pub use playback_owner::{PlaybackOwnerChanged, PlaybackOwnerUnavailable};
 mod responses;
 mod share;
 #[cfg(not(pikpak_android_jni))]
@@ -176,18 +179,30 @@ impl PikPak {
     }
 
     #[cfg(pikpak_android_jni)]
-    pub(crate) fn uses_session_path(&self, path: &Path) -> bool {
-        self.session_path == path
+    pub(crate) fn initialized_session(&self, path: &Path) -> Result<Option<bool>> {
+        if self.session_path != path {
+            return Ok(None);
+        }
+        let session = self.load_session()?;
+        let identity_matches = match &session {
+            Some(s) => s.user_id == self.user_id && s.device_id == self.device_id,
+            None => self.user_id.is_empty() && self.device_id.is_empty(),
+        };
+        Ok(identity_matches.then_some(session.is_some()))
     }
 
     pub fn load_session(&self) -> Result<Option<SessionToken>> {
         let raw = match fs::read_to_string(&self.session_path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                playback_owner::check_session(None)?;
+                return Ok(None);
+            }
             result => result,
         }
         .with_context(|| format!("failed to read session {}", self.session_path.display()))?;
         let token: SessionToken =
             serde_json::from_str(&raw).context("failed to parse session json")?;
+        playback_owner::check_session(Some(&token))?;
         Ok(Some(token))
     }
 
@@ -220,6 +235,7 @@ impl PikPak {
     }
 
     fn save_session_unlocked(&self, token: &SessionToken) -> Result<()> {
+        playback_owner::check_session(Some(token))?;
         if let Some(parent) = self.session_path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create dir {}", parent.display()))?;
@@ -394,6 +410,7 @@ impl PikPak {
             if session.is_expired(now_unix() + 300) {
                 match self.refresh_session_inner(None) {
                     Ok(new_token) => return Ok(new_token),
+                    Err(e) if playback_owner::is_scoped() => return Err(e),
                     Err(e) => {
                         return Err(anyhow!(
                             "session expired and token refresh failed: {e:#}\nPlease log in again."
@@ -765,7 +782,14 @@ impl PikPak {
                 )
             })?;
 
-        *self.captcha_token.lock().unwrap_or_else(|e| e.into_inner()) = new_token.clone();
+        // The locked reload validates playback ownership before writing or
+        // publishing this token. An access-token rotation may also have updated
+        // the session while the captcha request was in flight.
+        self.update_session(|session| {
+            session.captcha_token.clone_from(&new_token);
+            session.captcha_expires_at_unix = expires_at_unix;
+        })?;
+        *self.captcha_token.lock().unwrap_or_else(|e| e.into_inner()) = new_token;
         *self
             .captcha_expires_at_unix
             .lock()
@@ -774,12 +798,6 @@ impl PikPak {
             .captcha_action
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = action.to_string();
-        // Persist with one load/modify/save lock so an overlapping access-token
-        // refresh cannot be overwritten by this captcha update.
-        self.update_session(|session| {
-            session.captcha_token = new_token;
-            session.captcha_expires_at_unix = expires_at_unix;
-        })?;
         Ok(())
     }
 
@@ -879,7 +897,8 @@ impl PikPak {
             rb = rb.query(&[("filters", r#"{"type":{"in":"TYPE_PLAY"}}"#)]);
         }
         let response = self.send_authed("events", rb)?;
-        json_or_api_error(response, "events")
+        serde_json::from_value(playback::event_reply(response, "events")?)
+            .context("invalid events json")
     }
 }
 

@@ -39,9 +39,29 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `drive_search_cached`, `drive_search_clear` | Available when `core_info.value.capabilities` contains `"drive_search_cached"`. Read a page of filename matches from the current account’s committed index or clear its cached search data. |
 | `mkdir`, `rename`, `move`, `copy`, `star`, `unstar`, `remove`, `restore`, `destroy`, `empty_trash` | Drive mutations. Code `pending` indicates a mutation may have been accepted, so refresh state before retrying. |
 | `offline`, `tasks`, `retry_task`, `delete_tasks`, `account`, `events` | Submit and manage offline tasks, read account information and events. |
+| `playback_owner`, `playback_history`, `playback_progress`, `report_playback` | The `playback_history` capability provides account-bound access to PikPak's cloud playback events. |
 | `shares`, `share_create`, `share_delete`, `share_open`, `share_folder`, `share_preview`, `share_save` | Manage shares, browse root and nested links, preview shared file metadata, and restore selected IDs. Pass the `share` and `token` returned by `share_open` to subsequent operations; an empty source parent reopens the same linked folder. |
 | `download`, `download_folder`, `upload`, `hash` | A file download returns bytes, folder download returns `done` and `failed`, and ordinary upload returns `id` and `instant`. Controlled upload returns `null`. Hash returns the GCID. |
 | `transfer_begin`, `transfer_progress`, `transfer_stop`, `transfer_end` | Register `transfer` and `kind` (`upload` or `download`), pass the key to the transfer, and query or stop it concurrently. End releases the key. Downloads can resume from their partial file. Progress contains `bytes` and `total`, with `stage` on upload. |
+
+### Cloud playback and resume
+
+Check for `playback_history` in `core_info.value.capabilities`. Capture the opaque string returned by `{"op":"playback_owner"}` when opening an account's history or starting playback. This local lookup reads the signed-in PikPak user ID. Pass the captured value as `owner` on every page, lookup and report. Pass it on `links` as well to bind the stream to the same account. Keep it with queued reports and discard stale results when the view changes account. Re-reading the owner in a delayed callback would associate that callback with the new account.
+
+| Request example | Success value |
+| --- | --- |
+| `{"op":"links","owner":"A","id":"F"}` | The existing stream and download links for F, after checking owner A. |
+| `{"op":"playback_history","owner":"A","limit":50}` | An object with `events` in server order (most recently updated first) and `next_page_token`. The default page size is 100, valid range 1–100. Pass a returned token unchanged as `page_token`. A null token ends the listing. |
+| `{"op":"playback_progress","owner":"A","id":"F"}` | The first matching event, or `null` after exhausting all pages. A timeout or service failure returns an error. Run this lookup on a worker. A history row already contains its resume position. |
+| `{"op":"report_playback","owner":"A","id":"F","position_ms":115900,"duration_ms":162500}` | `true` on HTTP success. Both numbers must be signed 64-bit integers of at least 1000 ms. Core caps position at duration and sends whole seconds rounded down, here `"115"` and `"162"`. Seeking backward can replace a higher position. |
+
+An event has the form `{"event_id":"E","file_id":"F","name":"Movie.mp4","position_ms":115000,"duration_ms":162000,"updated_at":"2026-09-24T09:00:00Z"}`. Missing or unusable times are null. The timestamp is the service's last update time, falling back to creation time when available. The event ID can be null and an unknown name is an empty string. File IDs identify playable files. Event IDs identify individual history records.
+
+Handle `owner_changed` by dropping work for the old account. A session without a stable user ID returns `owner_unavailable`. A signed-out session returns `auth`. Store the original owner with any local resume data and compare it with the current view's owner before applying results.
+
+Serialize reports for each (owner, file ID) and coalesce pending updates to the latest position, including backward seeks. Allow at least 6.5 seconds after one report completes before sending another for that pair. Skip unknown durations and positions below one second. A final update during cooldown should wait for the remaining interval and retain its original owner. HTTP success acknowledges receipt. The service can silently drop closely spaced updates, including writes from another device. The upstream SDK observed a write dropped at 1.5 seconds and applied at 6 seconds. [Upstream measurements](https://github.com/NihilDigit/pikpak-kotlin/blob/c62006b515d35c12cecbc53f0dfd0157e54cab9a/src/commonMain/kotlin/io/github/nihildigit/pikpak/EventEndpoint.kt#L136-L161) · [Piko reporting interval](https://github.com/NihilDigit/piko/blob/1209d514cd44341a17e18b316f868117961baf0d/shared/src/commonMain/kotlin/dev/piko/shared/media/player/PlayHistoryReporter.kt#L34-L45)
+
+The SDK retrieves resume positions through the paginated `TYPE_PLAY` feed. A direct server lookup by file ID is unverified. The SDK also describes deleting event IDs with `POST /drive/v1/events:delete` and clearing playback history with `POST /drive/v1/events:clear` and `{"types":["TYPE_PLAY"]}`. This JNI capability exposes reads and reports. [Upstream event API](https://github.com/NihilDigit/pikpak-kotlin/blob/c62006b515d35c12cecbc53f0dfd0157e54cab9a/src/commonMain/kotlin/io/github/nihildigit/pikpak/EventEndpoint.kt#L93-L188)
 
 ### Folder scan hints
 

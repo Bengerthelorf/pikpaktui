@@ -1,7 +1,40 @@
-use anyhow::Result;
+use crate::pikpak::PikPak;
+use anyhow::{Context, Result, bail};
 use unicode_width::UnicodeWidthStr;
 
+fn player_hook(args: &[String]) -> Result<()> {
+    // Hooks must use the saved session. Interactive CLI sign-in could replace it
+    // using a different account's configured credentials before checking owner.
+    let client = PikPak::new()?;
+    match args {
+        [cmd] if cmd == "owner" => println!("{}", client.playback_owner()?),
+        [cmd, id, flag, owner] if cmd == "progress" && flag == "--owner" => {
+            let progress = client.playback_progress(owner, id)?;
+            println!("{}", serde_json::to_string(&progress)?);
+        }
+        [cmd, id, position, duration, flag, owner] if cmd == "report" && flag == "--owner" => {
+            client.report_playback(
+                owner,
+                id,
+                position.parse().context("invalid POSITION_MS")?,
+                duration.parse().context("invalid DURATION_MS")?,
+            )?;
+            println!("true");
+        }
+        _ => bail!(
+            "Use events owner, events progress FILE_ID --owner OWNER, or events report FILE_ID POSITION_MS DURATION_MS --owner OWNER"
+        ),
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("owner" | "progress" | "report")
+    ) {
+        return player_hook(args);
+    }
     let client = super::cli_client()?;
     let config = super::cli_config();
     let nerd_font = config.cli_nerd_font;
@@ -26,7 +59,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let spinner = super::Spinner::new("Fetching events...");
     let resp = if playback {
-        client.list_events(limit, true)?
+        client.with_player_owner(|| client.list_events(limit, true))?
     } else {
         client.events(limit)?
     };
@@ -69,7 +102,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 t if t.contains("RENAME") || t.contains("MOVE") || t.contains("COPY") => "33",
                 _ => "33",
             };
-            let mut name = ev.display_name().to_owned();
+            let (name, time) = if playback {
+                (ev.playback_name().unwrap_or("?"), ev.playback_updated_at())
+            } else {
+                (ev.display_name(), ev.created_time.as_deref())
+            };
+            let mut name = name.to_owned();
             if playback && let Some(position) = ev.playback_position() {
                 name.push_str(&format!("  [{position}]"));
             }
@@ -85,7 +123,7 @@ pub fn run(args: &[String]) -> Result<()> {
             } else {
                 "[F]"
             };
-            let date = super::format_date(ev.created_time.as_deref().unwrap_or(""));
+            let date = super::format_date(time.unwrap_or(""));
             Row {
                 event,
                 event_color,
