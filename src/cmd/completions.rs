@@ -266,7 +266,13 @@ _pikpaktui() {
             [[ "${words[CURRENT]}" == -* ]] && compadd -- '-l' '--long' '-J' '--json'
             ;;
         events)
-            [[ "${words[CURRENT]}" == -* ]] && compadd -- '--play' '-J' '--json'
+            if [[ "${words[3]}" == progress || "${words[3]}" == report ]]; then
+                [[ "${words[CURRENT]}" == -* ]] && compadd -- --owner
+            elif [[ "${words[CURRENT]}" == -* ]]; then
+                compadd -- '--play' '-J' '--json'
+            elif (( CURRENT == 3 )); then
+                compadd -- owner progress report
+            fi
             ;;
         untrash)
             [[ "${words[CURRENT]}" == -* ]] && compadd -- '-n' '--dry-run'
@@ -513,8 +519,12 @@ whoami login hash update completions help version"
             fi
             ;;
         events)
-            if [[ "$cur" == -* ]]; then
+            if [[ "$cur" == -* && ( "${COMP_WORDS[2]}" == progress || "${COMP_WORDS[2]}" == report ) ]]; then
+                COMPREPLY=($(compgen -W "--owner" -- "$cur"))
+            elif [[ "$cur" == -* ]]; then
                 COMPREPLY=($(compgen -W "--play -J --json" -- "$cur"))
+            elif (( COMP_CWORD == 2 )); then
+                COMPREPLY=($(compgen -W "owner progress report" -- "$cur"))
             fi
             ;;
         untrash)
@@ -604,6 +614,8 @@ complete -c pikpaktui -n "__pikpaktui_using_command search" -s J -l json
 complete -c pikpaktui -n "__pikpaktui_using_command offline" -l stdin
 complete -c pikpaktui -n "__pikpaktui_using_command offline" -s J -l json
 complete -c pikpaktui -n "__pikpaktui_using_command events" -l play
+complete -c pikpaktui -n "__pikpaktui_using_command events; and not __fish_seen_subcommand_from owner progress report" -a 'owner progress report'
+complete -c pikpaktui -n "__pikpaktui_using_command events; and __fish_seen_subcommand_from progress report" -l owner -r
 complete -c pikpaktui -n "not __fish_seen_subcommand_from $subcommands" -a stats -d "Recursive folder statistics"
 complete -c pikpaktui -n "not __fish_seen_subcommand_from $subcommands" -a mv         -d "Move files"
 complete -c pikpaktui -n "not __fish_seen_subcommand_from $subcommands" -a cp         -d "Copy files"
@@ -913,8 +925,11 @@ Register-ArgumentCompleter -Native -CommandName @('pikpaktui') -ScriptBlock {
         { $_ -in @('starred','events','untrash') } {
             $opts = switch ($command) {
                 'starred' { @('-l','--long','-J','--json') }
-                'events'  { @('--play','-J','--json') }
+                'events'  { @('owner','progress','report','--play','-J','--json') }
                 'untrash' { @('-n','--dry-run') }
+            }
+            if ($command -eq 'events' -and $elements.Count -gt 2 -and $elements[2].Extent.Text -in @('progress','report')) {
+                $opts = @('--owner')
             }
             $opts |
                 Where-Object { $_ -like "$wordToComplete*" } |

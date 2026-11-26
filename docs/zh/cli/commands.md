@@ -654,7 +654,7 @@ pikpaktui starred --json
 
 ## events
 
-`pikpaktui events --play -J 50` — 只列最近观看的文件。
+运行 `pikpaktui events --play -J 50` 可以 JSON 格式读取最多 50 条 PikPak 云端播放记录（`TYPE_PLAY`）。在 TUI 按大写 `P` 可打开 **Recently watched**（最近观看）。
 
 列出最近的文件操作记录（上传、下载、删除等）。
 
@@ -665,6 +665,7 @@ pikpaktui events [选项] [数量]
 | 参数 | 说明 |
 |------|------|
 | `-J`, `--json` | JSON 输出 |
+| `--play` | 只列播放记录（`TYPE_PLAY`） |
 | `<数字>` | 最大结果数（默认 20） |
 
 **示例：**
@@ -674,6 +675,28 @@ pikpaktui events
 pikpaktui events 50
 pikpaktui events --json
 ```
+
+### 云端续播与进度上报
+
+| 命令 | 成功时的标准输出 |
+|------|------------------|
+| `pikpaktui events owner` | 当前登录账号的播放所有者 ID，以纯文本输出。 |
+| `pikpaktui events progress FILE_ID --owner OWNER` | 包含 `position_ms` 和 `duration_ms` 的 JSON 播放记录。找不到该文件的播放记录时返回 `null`。 |
+| `pikpaktui events report FILE_ID POSITION_MS DURATION_MS --owner OWNER` | PikPak 接受请求后输出 `true`。 |
+
+启动播放时，保存当时的所有者 ID（`OWNER`）和云端文件 ID（`FILE_ID`）。查询和后续上报都使用这一对 ID。切换账号后丢弃旧会话的待上报记录。续播时先查询进度，有 `position_ms` 时让播放器跳转到这个位置。
+
+使用外部播放器时，需要配置一个钩子来读取实际播放位置和总时长。CLI 和 TUI 将获取播放链接时的账号保存到 `PIKPAKTUI_PLAY_OWNER`，将云端文件 ID 保存到 `PIKPAKTUI_PLAY_ID`。钩子应保留这一对值。会话缺少稳定账号 ID 时，所有者变量未设置，此时跳过上报。包装脚本还可读取 `PIKPAKTUI_PLAY_NAME` 和 `PIKPAKTUI_PLAY_PATH`。`player_args` 支持 `{id}`、`{name}` 和 `{path}` 三个占位符。
+
+从播放器读取位置和时长，转换成整数毫秒。两个值都已知且至少为 1000 毫秒时，钩子可以执行下面的命令。
+
+```sh
+if [ -n "${PIKPAKTUI_PLAY_OWNER:-}" ]; then
+    pikpaktui events report "$PIKPAKTUI_PLAY_ID" "$position_ms" "$duration_ms" --owner "$PIKPAKTUI_PLAY_OWNER"
+fi
+```
+
+同一账号、同一文件的请求应串行发送。上报成功后至少等待 6.5 秒，期间只保留最近一次进度，包括向后拖动后的位置。服务端处于冷却期时，即使请求成功，云端也可能保留上一次进度。
 
 ---
 

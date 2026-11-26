@@ -202,29 +202,37 @@ impl Page {
                 )
             }
             Source::Events { playback } => {
-                let page = client.events_page(100, *playback, token.as_deref())?;
+                let fetch = || client.events_page(100, *playback, token.as_deref());
+                let page = if *playback {
+                    client.with_player_owner(fetch)?
+                } else {
+                    fetch()?
+                };
                 let rows = page
                     .events
                     .into_iter()
                     .map(|e| {
                         let resource = e.reference_resource.as_ref();
-                        let name = e.display_name();
+                        let (name, time) = if *playback {
+                            (e.playback_name().unwrap_or("?"), e.playback_updated_at())
+                        } else {
+                            (e.display_name(), e.created_time.as_deref())
+                        };
                         let detail = e
                             .type_name
                             .as_deref()
                             .or(e.event_type.as_deref())
                             .unwrap_or("");
-                        let time = e.created_time.as_deref().unwrap_or("");
+                        let time = time.unwrap_or("");
                         let position = e
                             .playback_position()
                             .map(|v| format!("  [{v}]"))
                             .unwrap_or_default();
                         let label = format!("{name}{position}   {detail}   {time}");
                         Row {
-                            id: e
-                                .file_id
-                                .or_else(|| resource?.id.clone())
-                                .filter(|id| !id.is_empty()),
+                            id: e.file_id.filter(|id| !id.trim().is_empty()).or_else(|| {
+                                resource?.id.clone().filter(|id| !id.trim().is_empty())
+                            }),
                             ..Row::label(label)
                         }
                     })

@@ -86,6 +86,7 @@ impl App {
                 String::new()
             },
             id: entry.id.clone(),
+            owner: self.client.player_owner().map(str::to_owned),
         })
     }
 
@@ -239,6 +240,7 @@ mod tests {
                     name: "sample-video.mp4".into(),
                     path: "/sample-video.mp4".into(),
                     id: "sample".into(),
+                    owner: None,
                 },
                 options(),
                 PlaybackQuality::Original,

@@ -796,7 +796,8 @@ impl App {
                         let eid = entry.id.clone();
                         let request = self.begin_modal_request(AsyncRequestKind::Play, eid.clone());
                         std::thread::spawn(move || {
-                            let _ = tx.send(OpResult::PlayInfo(request, client.file_info(&eid)));
+                            let _ =
+                                tx.send(OpResult::PlayInfo(request, client.player_file_info(&eid)));
                         });
                     }
                 }
@@ -965,7 +966,7 @@ impl App {
                     let request =
                         self.begin_modal_request(AsyncRequestKind::PlayPicker, eid.clone());
                     std::thread::spawn(move || {
-                        let result = client.file_info(&eid);
+                        let result = client.player_file_info(&eid);
                         let _ = tx.send(match result {
                             Ok(info) => {
                                 let options = info.play_options();

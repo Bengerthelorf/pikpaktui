@@ -86,6 +86,8 @@ player_args = ["--force-media-title={name}"]
 
 `player_args` 的每個元素都是一個獨立參數，即使替換值含有空格或引號。`{name}`、`{path}`、`{id}` 分別替換為原始雲端檔名、雲端檔案路徑與檔案 ID，只替換一次，未知佔位符保持原樣。影片 URL 附加在 `--` 後，不呼叫 shell 執行命令。
 
+播放器鉤子可用 `PIKPAKTUI_PLAY_ID` 和 `PIKPAKTUI_PLAY_OWNER` 將續播進度綁定到開啟連結時的檔案與帳號。工作階段缺少穩定帳號 ID 時，子行程不會收到擁有者變數。[雲端播放記錄指令](./cli/commands#events)
+
 包裝腳本也會收到子行程環境變數 `PIKPAKTUI_PLAY_NAME`、`PIKPAKTUI_PLAY_PATH`、`PIKPAKTUI_PLAY_ID`。無法可靠確定雲端路徑時（例如部分特殊檢視），路徑為空，此時使用檔案 ID。設定標題的腳本範例：
 
 ```sh
