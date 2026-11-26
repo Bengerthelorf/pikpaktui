@@ -155,6 +155,16 @@ impl FileInfoResponse {
     /// The website hands the visible media URL directly to external players.
     /// A slow first response is not evidence that the stream is unavailable.
     pub fn play_options(&self) -> Vec<PlayOption> {
+        self.play_options_with_media()
+            .map(|(option, _)| option)
+            .collect()
+    }
+
+    /// Keep each option paired with its wire metadata through filtering and sorting.
+    /// The legacy download-link fallback has no corresponding media entry.
+    pub fn play_options_with_media(
+        &self,
+    ) -> impl Iterator<Item = (PlayOption, Option<&MediaInfo>)> {
         let mut options: Vec<_> = self
             .medias
             .as_deref()
@@ -188,7 +198,6 @@ impl FileInfoResponse {
                     .filter(|h| *h > 0)
                     .or_else(|| named_height(&label));
                 (
-                    m.is_origin == Some(true),
                     PlayOption {
                         label,
                         url,
@@ -197,17 +206,17 @@ impl FileInfoResponse {
                         is_original: m.is_origin == Some(true),
                         height,
                     },
+                    Some(m),
                 )
             })
             .collect();
-        options.sort_by_key(|(origin, _)| !*origin);
+        options.sort_by_key(|(option, _)| !option.is_original);
         // Older responses and non-video files can lack media metadata entirely.
         // Do not bypass a hidden or quota-restricted media with a download URL.
         if self.medias.as_ref().is_none_or(|m| m.is_empty())
             && let Some(url) = self.download_url().filter(|u| !u.is_empty())
         {
             options.push((
-                true,
                 PlayOption {
                     label: "Original".into(),
                     url: url.into(),
@@ -216,9 +225,10 @@ impl FileInfoResponse {
                     is_original: true,
                     height: None,
                 },
+                None,
             ));
         }
-        options.into_iter().map(|(_, option)| option).collect()
+        options.into_iter()
     }
 
     pub fn download_url(&self) -> Option<&str> {

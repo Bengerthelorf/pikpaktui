@@ -76,3 +76,9 @@ Choose `Name`, `Created`, `Recent` (modified time), `ContentModified`, `Kind` or
 A client can display the first page immediately, refresh a stale index with `folder_index_sync`, then read the first page again. Search and folder statistics share that sync. An older on-disk index can continue serving folder statistics while search awaits its first metadata backfill. Pass `"report_unavailable":true` to `folder_index_sync` to receive the specific code `index_unavailable` for a missing stable account ID or server watermark. Omitting it preserves the API v1 `request` code for that operation. Clients can then use their older listing-based search. A temporary network failure leaves the last committed search snapshot available. Handle the usual `auth` code through the client’s sign-in flow.
 
 Use `{"op":"drive_search_clear"}` to clear the current account’s search cache. A subsequent search awaits a fresh baseline. Previously committed folder statistics remain available.
+
+### Playback links
+
+`links(id)` returns playback candidates in `value.play`. Each entry keeps its `label`, `url`, `available` and nullable `reason`. Only select an available candidate.
+
+When PikPak supplies a nonblank `medias[].media_id`, the entry includes that string as `media_id`. After refreshing the same file, match the selected entry by this ID even if the signed URL or the order of identically labelled entries changes. The optional boolean `is_original` carries the server's explicit `is_origin` flag. Optional positive 32-bit integers `width` and `height` come independently from this candidate's `video` object. Missing metadata is omitted, including on the legacy download-link fallback.

@@ -4,6 +4,7 @@
 mod pikpak;
 
 mod folder_scans;
+mod links;
 use folder_scans::{FolderScans, SCANS};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -398,24 +399,12 @@ fn call(client: &PikPak, op: &str, args: &Value) -> Result<Value> {
         "info" => encode(client.file_info(id()?)?)?,
         "links" => {
             let info = client.file_info(id()?)?;
-            let play: Vec<_> = info
-                .play_options()
-                .into_iter()
-                .map(|option| {
-                    json!({
-                        "label": option.display_label(),
-                        "url": option.url,
-                        "available": option.available,
-                        "reason": option.unavailable_reason,
-                    })
-                })
-                .collect();
             json!({
                 "download": info.download_url(),
                 "thumbnail": info.thumbnail_link,
                 "size": info.file_size(),
                 "mime": info.mime_type,
-                "play": play,
+                "play": links::play(&info),
             })
         }
         "text" => {
