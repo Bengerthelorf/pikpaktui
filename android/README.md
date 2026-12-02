@@ -56,6 +56,15 @@ Check for `task_details` in `core_info.value.capabilities`. Both reads use the t
 
 The verified task fields provide progress as a percentage. No measured cloud-download speed with a documented unit was identified. Droid should show speed as unavailable and leave progress in percent. The string `params.predict_speed` in the [rclone PikPak model](https://github.com/rclone/rclone/blob/master/backend/pikpak/api/types.go) has no documented unit.
 
+### Controlled file downloads
+
+API 1 clients use the same requests on single-connection and parallel cores. The optional `controlled_download_ranges` capability in `core_info.value.capabilities` identifies parallel support. Core chooses the connection count. Each file with more than 8 MiB remaining and a known size can use up to four simultaneous 8 MiB ranges. Smaller and unknown-size transfers stream on one connection.
+
+1. Register a fresh key with `{"op":"transfer_begin","kind":"download","transfer":"T"}`, then run `{"op":"download","id":"F","path":"/local/data","transfer":"T"}` on a worker. Success returns the file length as an integer in `value`.
+2. Poll `{"op":"transfer_progress","transfer":"T"}` concurrently. Its `value` contains integer `bytes` and `total` (zero for an unknown size). During a download, `bytes` includes the starting prefix plus bytes actually received in the current attempt. Discarded in-flight bytes can make it decrease on stop, retry or fallback.
+3. To pause or cancel, call `{"op":"transfer_stop","transfer":"T"}`. Wait for the download call to return, then release the key with `{"op":"transfer_end","transfer":"T"}`. Resume with a new key, the same file ID and the same staging path. Keep both `.part` and `.part.meta`. Core appends validated ranges in order and promotes the file on completion.
+4. If the CDN ignores bounded ranges, Core tries a single stream from the committed offset. A full HTTP 200 restarts the staging file at zero.
+
 ### Cloud playback and resume
 
 Check for `playback_history` in `core_info.value.capabilities`. Capture the opaque string returned by `{"op":"playback_owner"}` when opening an account's history or starting playback. This local lookup reads the signed-in PikPak user ID. Pass the captured value as `owner` on every page, lookup and report. Pass it on `links` as well to bind the stream to the same account. Keep it with queued reports and discard stale results when the view changes account. Re-reading the owner in a delayed callback would associate that callback with the new account.

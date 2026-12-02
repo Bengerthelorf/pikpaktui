@@ -11,6 +11,8 @@ import threading
 import tomllib
 from urllib.parse import parse_qs, urlsplit
 
+from controlled_download import check_controlled_download
+
 ROOT = Path(__file__).resolve().parents[2]
 JAVA_CLIENT = """
 package com.snaix.pikpak;
@@ -60,7 +62,7 @@ def smoke(library, work):
     gcid = hashlib.sha1(hashlib.sha1(upload.read_bytes()).digest()).hexdigest().upper()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "playback_history", "task_details"],
+    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges"],
                     source="github-actions" if "GITHUB_SHA" in os.environ else "local-worktree")
 
     # Each pair specifies a request and the v1 response fields it must preserve.
@@ -176,6 +178,7 @@ def smoke(library, work):
     assert json.loads(calls[-1][4]) == {"event": {"type": "TYPE_PLAY", "file_id": "movie",
                                                  "params": {"play_seconds": "27", "play_duration": "65"}}}
     print(f"{len(cases)} JNI requests passed. core_info = {json.dumps(metadata)}")
+    check_controlled_download(java, work)
 
 
 if __name__ == "__main__":

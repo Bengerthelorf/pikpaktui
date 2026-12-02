@@ -2084,6 +2084,7 @@ dependencies = [
  "base64",
  "crossterm",
  "dirs",
+ "futures-util",
  "hmac",
  "image",
  "md-5",
@@ -2099,6 +2100,7 @@ dependencies = [
  "syntect",
  "thiserror 2.0.18",
  "time",
+ "tokio",
  "toml",
  "unicode-width",
 ]

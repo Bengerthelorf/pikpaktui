@@ -4,7 +4,10 @@ use std::io;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod transport;
+use transport::DownloadTransport;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +18,7 @@ const DEFAULT_DOWNLOAD_CHUNK_SIZE: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct DownloadControl {
-    stop: AtomicBool,
+    stop: tokio::sync::watch::Sender<bool>,
     bytes: AtomicU64,
     total: AtomicU64,
 }
@@ -23,7 +26,7 @@ pub(crate) struct DownloadControl {
 impl DownloadControl {
     #[cfg(pikpak_android_jni)]
     pub(crate) fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.send_replace(true);
     }
 
     #[cfg(pikpak_android_jni)]
@@ -35,7 +38,7 @@ impl DownloadControl {
     }
 
     fn check(&self) -> Result<()> {
-        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "Download stopped");
+        anyhow::ensure!(!*self.stop.borrow(), "Download stopped");
         Ok(())
     }
 }
@@ -385,140 +388,6 @@ impl PikPak {
         )
     }
 
-    fn download_bounded_range(
-        &self,
-        url: &str,
-        start: u64,
-        end: u64,
-        total_size: u64,
-    ) -> Result<Option<Vec<u8>>> {
-        let response = self
-            .http
-            .get(url)
-            .header("Range", format!("bytes={start}-{end}"))
-            .send()
-            .context("download range request failed")?;
-
-        if response.status() == reqwest::StatusCode::OK {
-            return Ok(None);
-        }
-        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-            return Err(anyhow!("download range failed ({})", response.status()));
-        }
-
-        let value = response
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .ok_or_else(|| anyhow!("partial download response is missing Content-Range"))?
-            .to_str()
-            .context("partial download Content-Range is not valid text")?;
-        let (actual_start, actual_end) = parse_content_range(value)?;
-        let actual_total = value
-            .split_once('/')
-            .and_then(|(_, total)| total.parse::<u64>().ok())
-            .ok_or_else(|| anyhow!("invalid Content-Range total: '{value}'"))?;
-        if (actual_start, actual_end, actual_total) != (start, end, total_size) {
-            return Err(anyhow!(
-                "partial download returned bytes {actual_start}-{actual_end}/{actual_total}, expected {start}-{end}/{total_size}"
-            ));
-        }
-
-        let expected_len = end - start + 1;
-        let mut bytes = Vec::with_capacity(expected_len as usize);
-        response
-            .take(expected_len + 1)
-            .read_to_end(&mut bytes)
-            .context("download range body failed")?;
-        if bytes.len() as u64 != expected_len {
-            return Err(anyhow!(
-                "download range {start}-{end} returned {} bytes, expected {expected_len}",
-                bytes.len()
-            ));
-        }
-        Ok(Some(bytes))
-    }
-
-    fn download_parallel_attempt(
-        &self,
-        url: &str,
-        part: &Path,
-        existing_size: u64,
-        total_size: u64,
-        connections: usize,
-        chunk_size: u64,
-    ) -> Result<Option<u64>> {
-        let mut committed = existing_size;
-        while committed < total_size {
-            let ranges =
-                plan_parallel_ranges(committed, total_size, chunk_size, connections.max(1));
-            let results = std::thread::scope(|scope| {
-                ranges
-                    .iter()
-                    .map(|&(start, end)| {
-                        scope
-                            .spawn(move || self.download_bounded_range(url, start, end, total_size))
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|handle| {
-                        handle
-                            .join()
-                            .map_err(|_| anyhow!("download range worker panicked"))?
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?;
-
-            if results.iter().any(Option::is_none) {
-                return Ok(None);
-            }
-
-            let mut file = if committed > 0 {
-                fs::OpenOptions::new().append(true).open(part)?
-            } else {
-                fs::File::create(part)?
-            };
-            for bytes in results.into_iter().flatten() {
-                file.write_all(&bytes).context("download write failed")?;
-                committed += bytes.len() as u64;
-            }
-        }
-        Ok(Some(committed))
-    }
-
-    fn download_sequential_attempt(
-        &self,
-        url: &str,
-        part: &Path,
-        existing_size: u64,
-        control: Option<&DownloadControl>,
-    ) -> Result<u64> {
-        let (response, start_offset) = self.download_stream(url, existing_size)?;
-        let mut file = if start_offset > 0 {
-            fs::OpenOptions::new().append(true).open(part)?
-        } else {
-            fs::File::create(part)?
-        };
-        let mut reader = response;
-        let Some(control) = control else {
-            let bytes = io::copy(&mut reader, &mut file).context("download write failed")?;
-            return Ok(start_offset + bytes);
-        };
-        let mut written = start_offset;
-        let mut buffer = [0u8; 64 * 1024];
-        control.bytes.store(written, Ordering::Relaxed);
-        loop {
-            control.check()?;
-            let read = reader.read(&mut buffer).context("download read failed")?;
-            if read == 0 {
-                return Ok(written);
-            }
-            file.write_all(&buffer[..read])
-                .context("download write failed")?;
-            written += read as u64;
-            control.bytes.store(written, Ordering::Relaxed);
-        }
-    }
-
     pub(crate) fn download_to_with_connections_and_chunk_size(
         &self,
         file_id: &str,
@@ -553,8 +422,15 @@ impl PikPak {
         dest: &Path,
         control: &DownloadControl,
     ) -> Result<u64> {
-        self.download_to_inner(file_id, dest, 1, 0, Some(control), false)
-            .map(|(bytes, _)| bytes)
+        self.download_to_inner(
+            file_id,
+            dest,
+            DEFAULT_DOWNLOAD_CONNECTIONS,
+            DEFAULT_DOWNLOAD_CHUNK_SIZE,
+            Some(control),
+            false,
+        )
+        .map(|(bytes, _)| bytes)
     }
 
     fn download_to_inner(
@@ -566,9 +442,12 @@ impl PikPak {
         control: Option<&DownloadControl>,
         verify: bool,
     ) -> Result<(u64, Verification)> {
-        if let Some(control) = control {
-            control.check()?;
-        }
+        let local_control = DownloadControl::default();
+        let connections = connections.clamp(1, DEFAULT_DOWNLOAD_CONNECTIONS);
+        let chunk_size = chunk_size.min(DEFAULT_DOWNLOAD_CHUNK_SIZE);
+        let controlled = control.is_some();
+        let control = control.unwrap_or(&local_control);
+        control.check()?;
         let info = self.file_info(file_id)?;
         let mut download_url = info
             .download_url()
@@ -576,16 +455,15 @@ impl PikPak {
             .to_string();
         let total_size = info.file_size();
 
+        control.check()?;
         let (part, initial_part_size) = prepare_partial_download(dest, file_id, total_size)?;
-        if let Some(control) = control {
-            control.check()?;
-            control.total.store(total_size, Ordering::Relaxed);
-            control.bytes.store(initial_part_size, Ordering::Relaxed);
-        }
+        control.check()?;
+        control.total.store(total_size, Ordering::Relaxed);
+        control.bytes.store(initial_part_size, Ordering::Relaxed);
         let finish = |bytes| {
-            let status = verify_partial_download(&part, verify, info.hash.as_deref(), || {
-                control.map_or(Ok(()), DownloadControl::check)
-            })?;
+            let status =
+                verify_partial_download(&part, verify, info.hash.as_deref(), || control.check())?;
+            control.check()?;
             finish_partial_download(dest, &part)?;
             Ok((bytes, status))
         };
@@ -593,34 +471,34 @@ impl PikPak {
             return finish(total_size);
         }
 
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let transport = DownloadTransport::new(control, total_size)?;
         let mut renewed = false;
+        let mut part_size = initial_part_size;
         let written = loop {
-            let mut part_size = part.metadata().map(|m| m.len()).unwrap_or(0);
-            if total_size > 0 && part_size > total_size {
-                part_size = 0;
-            }
-
-            let attempt = if total_size > 0 && connections > 1 && chunk_size > 0 {
-                match self.download_parallel_attempt(
-                    &download_url,
-                    &part,
-                    part_size,
-                    total_size,
-                    connections,
-                    chunk_size,
-                ) {
-                    Ok(Some(written)) => Ok(written),
-                    Ok(None) => {
-                        self.download_sequential_attempt(&download_url, &part, part_size, control)
-                    }
-                    Err(e) => Err(e),
-                }
-            } else {
-                self.download_sequential_attempt(&download_url, &part, part_size, control)
+            control.check()?;
+            // Small controlled transfers keep their byte-granular disk checkpoint.
+            let parallel = connections > 1
+                && chunk_size > 0
+                && total_size > part_size
+                && (!controlled || total_size - part_size > chunk_size);
+            let attempt = runtime.block_on(transport.attempt(
+                &download_url,
+                &part,
+                part_size,
+                if parallel { connections } else { 1 },
+                chunk_size,
+            ));
+            // In-flight ranges were dropped. Only the contiguous prefix is reusable.
+            part_size = match fs::metadata(&part) {
+                Ok(metadata) => metadata.len(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e.into()),
             };
-            if let Some(control) = control {
-                control.check()?;
-            }
+            control.bytes.store(part_size, Ordering::Relaxed);
+            control.check()?;
 
             match attempt {
                 Ok(w) if total_size == 0 || w == total_size => break w,
@@ -629,8 +507,12 @@ impl PikPak {
                 // long downloads) resumes from that offset.
                 Ok(_) | Err(_) if !renewed => {
                     renewed = true;
-                    download_url = self
-                        .file_info(file_id)?
+                    let refreshed = self.file_info(file_id)?;
+                    anyhow::ensure!(
+                        refreshed.file_size() == total_size,
+                        "remote file size changed during download"
+                    );
+                    download_url = refreshed
                         .download_url()
                         .ok_or_else(|| anyhow!("no download link for file {}", file_id))?
                         .to_string();

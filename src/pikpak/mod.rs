@@ -104,6 +104,14 @@ struct LsCache {
     entries: HashMap<String, Vec<Entry>>,
 }
 
+const NETWORK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(10))
+}
+
 pub struct PikPak {
     pub(crate) http: reqwest::blocking::Client,
     drive_base_url: String,
@@ -140,10 +148,8 @@ impl PikPak {
 
     pub(crate) fn with_session_path(session_path: PathBuf) -> Result<Self> {
         let mut client = Self {
-            http: reqwest::blocking::Client::builder()
-                .user_agent(USER_AGENT)
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(300))
+            http: reqwest::blocking::ClientBuilder::from(http_builder())
+                .timeout(NETWORK_IDLE_TIMEOUT)
                 .build()
                 .context("failed to build http client")?,
             drive_base_url: env::var("PIKPAK_DRIVE_BASE_URL")

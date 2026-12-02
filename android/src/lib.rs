@@ -195,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details"],
+                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges"],
             }));
         }
         "folder_stats_begin" => {

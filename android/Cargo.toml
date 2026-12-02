@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 base64 = "0.22"
 hmac = "0.12"
 jni = "0.21.1"

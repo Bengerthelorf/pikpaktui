@@ -23,6 +23,8 @@ include = [
 
 [dependencies]
 anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 crossterm = "0.29"
 ratatui = "0.30.0"
 dirs = "6"
