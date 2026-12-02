@@ -14,6 +14,17 @@ pub const OFFLINE_TASK_PHASES: &[&str] = &[
     "PHASE_TYPE_UNKNOW",
 ];
 
+fn validate_task_id(id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+        "invalid task ID"
+    );
+    Ok(())
+}
+
 impl PikPak {
     pub fn offline_download(
         &self,
@@ -117,6 +128,7 @@ impl PikPak {
 
     /// Fetch one task's fresh state (rclone's getTask poll endpoint).
     pub fn offline_task(&self, task_id: &str) -> Result<OfflineTask> {
+        validate_task_id(task_id)?;
         let token = self.access_token()?;
         let url = format!("{}/{}", self.drive_url("drive/v1/tasks"), task_id);
 
@@ -180,13 +192,7 @@ impl PikPak {
         id: &str,
         page: Option<&str>,
     ) -> Result<(Vec<serde_json::Value>, Option<String>)> {
-        anyhow::ensure!(
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
-            "invalid task ID"
-        );
+        validate_task_id(id)?;
         let url = self.drive_url(&format!("drive/v1/task/{id}/statuses"));
         let rb = self
             .http

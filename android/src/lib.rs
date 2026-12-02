@@ -195,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "playback_history"],
+                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details"],
             }));
         }
         "folder_stats_begin" => {
@@ -335,8 +335,8 @@ fn dispatch(args: &Value) -> Result<Value> {
     // core's normal longer request timeout, including its range/resume checks.
     match op {
         "files" | "info" | "text" | "links" | "trash" | "starred" | "account" | "events"
-        | "tasks" | "shares" | "share_open" | "share_folder" | "playback_owner"
-        | "playback_history" | "playback_progress" | "report_playback" => {
+        | "tasks" | "task_detail" | "task_statuses" | "shares" | "share_open" | "share_folder"
+        | "playback_owner" | "playback_history" | "playback_progress" | "report_playback" => {
             interactive::with_deadline(Duration::from_secs(24), perform)
         }
         _ => perform(),
@@ -459,6 +459,12 @@ fn call(client: &PikPak, op: &str, args: &Value) -> Result<Value> {
             encode(client.offline_download(link, args["parent"].as_str(), name)?)?
         }
         "tasks" => encode(client.offline_list(500, OFFLINE_TASK_PHASES)?.tasks)?,
+        "task_detail" => encode(client.offline_task(id()?)?)?,
+        "task_statuses" => {
+            let token: Option<String> = serde_json::from_value(args["page_token"].clone())?;
+            let (statuses, next) = client.task_status_page(id()?, token.as_deref())?;
+            json!({"statuses": statuses, "next_page_token": next})
+        }
         "retry_task" => {
             client.offline_task_retry(id()?)?;
             Value::Null

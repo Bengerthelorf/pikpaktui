@@ -199,6 +199,7 @@ jobs:
           cargo test --locked --manifest-path android/Cargo.toml
           cargo build --locked --manifest-path android/Cargo.toml
           python3 android/tests/jni_smoke.py android/target/debug/libpikpak_android.so
+          python3 android/tests/task_details.py android/target/debug/libpikpak_android.so
           python3 android/tests/folder_stats.py android/target/debug/libpikpak_android.so
 
       - name: Build and verify Android ELF

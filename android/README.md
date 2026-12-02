@@ -44,6 +44,18 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `download`, `download_folder`, `upload`, `hash` | A file download returns bytes, folder download returns `done` and `failed`, and ordinary upload returns `id` and `instant`. Controlled upload returns `null`. Hash returns the GCID. |
 | `transfer_begin`, `transfer_progress`, `transfer_stop`, `transfer_end` | Register `transfer` and `kind` (`upload` or `download`), pass the key to the transfer, and query or stop it concurrently. End releases the key. Downloads can resume from their partial file. Progress contains `bytes` and `total`, with `stage` on upload. |
 
+### Cloud download task details
+
+Check for `task_details` in `core_info.value.capabilities`. Both reads use the task `id` from `tasks` and run on a worker. They return the usual JNI success or error envelope.
+
+| Request example | Success value |
+| --- | --- |
+| `{"op":"task_detail","id":"T"}` | A fresh task in the same format as one row of `tasks`. It includes `id`, `name`, `phase`, integer `progress` (percent), and nullable `file_id`, `file_size` (decimal string in bytes), `message` and `created_time`. Preview fields are optional. |
+| `{"op":"task_statuses","id":"T"}` | One page, for example `{"statuses":[{"file_name":"a.mp4","phase":"PHASE_TYPE_RUNNING"}],"next_page_token":"cursor"}`. Core requests up to 100 rows and preserves their server order and fields. Child rows can be sparse. Read `name` or `file_name`, and use `file_id` when supplied. |
+| `{"op":"task_statuses","id":"T","page_token":"cursor"}` | The next page. Pass the token unchanged. A null `next_page_token` ends pagination. Stop if a token repeats. A task with no individual statuses can return `{"statuses":[],"next_page_token":null}`. |
+
+The verified task fields provide progress as a percentage. No measured cloud-download speed with a documented unit was identified. Droid should show speed as unavailable and leave progress in percent. The string `params.predict_speed` in the [rclone PikPak model](https://github.com/rclone/rclone/blob/master/backend/pikpak/api/types.go) has no documented unit.
+
 ### Cloud playback and resume
 
 Check for `playback_history` in `core_info.value.capabilities`. Capture the opaque string returned by `{"op":"playback_owner"}` when opening an account's history or starting playback. This local lookup reads the signed-in PikPak user ID. Pass the captured value as `owner` on every page, lookup and report. Pass it on `links` as well to bind the stream to the same account. Keep it with queued reports and discard stale results when the view changes account. Re-reading the owner in a delayed callback would associate that callback with the new account.
