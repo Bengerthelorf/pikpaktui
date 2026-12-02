@@ -1,13 +1,14 @@
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use reqwest::blocking::{Body, RequestBuilder, Response};
 use serde::Deserialize;
 use sha1::Sha1;
 use std::fs;
-use std::io::Read as _;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,10 +25,10 @@ pub(crate) struct UploadProgress {
     pub failed: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct UploadControl {
-    cancelled: AtomicBool,
-    progress: Mutex<UploadProgress>,
+    cancelled: Arc<AtomicBool>,
+    progress: Arc<Mutex<UploadProgress>>,
 }
 
 impl UploadControl {
@@ -64,6 +65,12 @@ impl UploadControl {
         } else {
             progress.failed += 1;
         }
+    }
+    fn set_bytes(&self, bytes: u64) {
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes = bytes;
     }
 }
 
@@ -143,6 +150,7 @@ impl PikPak {
         // Instant completion (hash dedup): the server already had this content,
         // so there's nothing to upload.
         if init.file.phase.as_deref() == Some("PHASE_TYPE_COMPLETE") {
+            report_upload(control, &file_name, "Instant upload", 0, file_size);
             self.clear_ls_cache();
             return Ok((file_name, true));
         }
@@ -151,32 +159,25 @@ impl PikPak {
             .resumable
             .ok_or_else(|| anyhow!("no resumable context in upload init response"))?;
 
+        let params = resumable.params;
+        let endpoint = params
+            .endpoint
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("upload init response missing OSS endpoint"))?;
+        let key = params
+            .key
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("upload init response missing OSS key"))?;
         let oss_args = OssArgs {
-            endpoint: resumable
-                .params
-                .endpoint
-                .clone()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("upload init response missing OSS endpoint"))?,
-            access_key_id: resumable.params.access_key_id.clone().unwrap_or_default(),
-            access_key_secret: resumable
-                .params
-                .access_key_secret
-                .clone()
-                .unwrap_or_default(),
-            security_token: resumable.params.security_token.clone().unwrap_or_default(),
-            bucket: resumable
-                .params
+            object_url: format!("https://{}/{key}", endpoint.trim_end_matches('/')),
+            key,
+            access_key_id: params.access_key_id.unwrap_or_default(),
+            access_key_secret: params.access_key_secret.unwrap_or_default(),
+            security_token: params.security_token.unwrap_or_default(),
+            bucket: params
                 .bucket
-                .clone()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow!("upload init response missing OSS bucket"))?,
-            key: resumable
-                .params
-                .key
-                .clone()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("upload init response missing OSS key"))?,
         };
 
         let upload_id = self.oss_initiate_multipart(&oss_args)?;
@@ -376,11 +377,7 @@ impl PikPak {
             "?uploads",
         );
 
-        let url = format!(
-            "https://{}/{}?uploads",
-            oss.endpoint.trim_end_matches('/'),
-            oss.key
-        );
+        let url = format!("{}?uploads", oss.object_url);
         let response = self
             .http
             .post(&url)
@@ -430,11 +427,8 @@ impl PikPak {
         report_upload(control, &name, "Uploading", 0, file_size);
         for part_num in 1..=num_parts {
             check_upload(control)?;
-            let remaining = if file_size == 0 {
-                0
-            } else {
-                std::cmp::min(CHUNK_SIZE, file_size - (part_num - 1) * CHUNK_SIZE)
-            };
+            let part_start = (part_num - 1) * CHUNK_SIZE;
+            let remaining = (file_size - part_start).min(CHUNK_SIZE);
 
             let mut buf = vec![0u8; remaining as usize];
             file.read_exact(&mut buf)?;
@@ -452,21 +446,18 @@ impl PikPak {
             );
 
             let url = format!(
-                "https://{}/{}?partNumber={}&uploadId={}",
-                oss.endpoint.trim_end_matches('/'),
-                oss.key,
-                part_num,
-                upload_id
+                "{}?partNumber={part_num}&uploadId={upload_id}",
+                oss.object_url
             );
-            let response = self
-                .http
-                .put(&url)
-                .header("Authorization", auth)
-                .header("Date", &date)
-                .header("Content-Type", "application/octet-stream")
-                .header("x-oss-security-token", &oss.security_token)
-                .body(buf)
-                .send()
+            let request = || {
+                self.http
+                    .put(&url)
+                    .header("Authorization", &auth)
+                    .header("Date", &date)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("x-oss-security-token", &oss.security_token)
+            };
+            let response = send_upload_part(request, buf, part_start, control)
                 .with_context(|| format!("OSS upload part {} failed", part_num))?;
 
             let status = response.status();
@@ -492,13 +483,6 @@ impl PikPak {
                 .to_string();
 
             etags.push(etag);
-            report_upload(
-                control,
-                &name,
-                "Uploading",
-                (part_num * CHUNK_SIZE).min(file_size),
-                file_size,
-            );
         }
 
         Ok(etags)
@@ -532,12 +516,7 @@ impl PikPak {
             &format!("?uploadId={}", upload_id),
         );
 
-        let url = format!(
-            "https://{}/{}?uploadId={}",
-            oss.endpoint.trim_end_matches('/'),
-            oss.key,
-            upload_id
-        );
+        let url = format!("{}?uploadId={upload_id}", oss.object_url);
         let response = self
             .http
             .post(&url)
@@ -559,6 +538,63 @@ impl PikPak {
             ));
         }
         Ok(())
+    }
+}
+
+// reqwest pulls from this reader as it sends the PUT. The immutable part buffer
+// can be replayed without reopening a file that may have changed between attempts.
+struct UploadPartReader {
+    data: Arc<Vec<u8>>,
+    position: usize,
+    part_start: u64,
+    control: UploadControl,
+}
+
+impl Read for UploadPartReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.control.is_cancelled() {
+            return Err(io::Error::other("Upload cancelled"));
+        }
+        let count = (&self.data[self.position..]).read(buf)?;
+        self.position += count;
+        self.control
+            .set_bytes(self.part_start + self.position as u64);
+        Ok(count)
+    }
+}
+
+fn send_upload_part(
+    request: impl Fn() -> RequestBuilder,
+    data: Vec<u8>,
+    part_start: u64,
+    control: Option<&UploadControl>,
+) -> Result<Response> {
+    let Some(control) = control else {
+        return Ok(request().body(data).send()?);
+    };
+    let len = data.len() as u64;
+    let data = Arc::new(data);
+    let mut retried = false;
+    loop {
+        control.check()?;
+        control.set_bytes(part_start);
+        let reader = UploadPartReader {
+            data: data.clone(),
+            position: 0,
+            part_start,
+            control: control.clone(),
+        };
+        let result = request().body(Body::sized(reader, len)).send();
+        control.check()?;
+        // Only the PUT of the same upload ID and part number is replayed.
+        let transient = match &result {
+            Ok(response) => matches!(response.status().as_u16(), 408 | 502..=504),
+            Err(error) => error.is_request() || error.is_body() || error.is_timeout(),
+        };
+        if retried || !transient {
+            return Ok(result?);
+        }
+        retried = true;
     }
 }
 
@@ -717,7 +753,7 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
 }
 
 pub(super) struct OssArgs {
-    pub(super) endpoint: String,
+    pub(super) object_url: String,
     pub(super) access_key_id: String,
     pub(super) access_key_secret: String,
     pub(super) security_token: String,
@@ -815,7 +851,8 @@ mod tests {
     fn controlled_upload_reports_confirmed_dedup_completion() {
         let root = temp_dir("controlled-dedup");
         let path = root.join("file.txt");
-        fs::write(&path, b"upload fixture").unwrap();
+        let content = b"upload fixture";
+        fs::write(&path, content).unwrap();
         let (base, server) = start_upload_captcha_server(true);
         let client = upload_test_client(base, &root.join("session.json"));
         let control = UploadControl::default();
@@ -823,10 +860,149 @@ mod tests {
             .upload_path_controlled("parent", &path, &control)
             .unwrap();
         assert!(message.contains("instant, dedup"));
-        assert_eq!(control.snapshot().completed, 1);
-        assert_eq!(control.snapshot().failed, 0);
+        let progress = control.snapshot();
+        assert_eq!(progress.stage, "Instant upload");
+        assert_eq!((progress.bytes, progress.total), (0, content.len() as u64));
+        assert_eq!((progress.completed, progress.failed), (1, 0));
         server.join().unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn part_reader_counts_only_the_bytes_supplied_before_cancellation() {
+        let control = UploadControl::default();
+        control.update("test", "Uploading", 12, 22);
+        let mut reader = UploadPartReader {
+            data: Arc::new(vec![1; 10]),
+            position: 0,
+            part_start: 12,
+            control: control.clone(),
+        };
+        let mut buf = [0; 3];
+        for offset in [15, 18] {
+            reader.read_exact(&mut buf).unwrap();
+            assert_eq!(control.snapshot().bytes, offset);
+        }
+        control.cancel();
+        assert!(reader.read(&mut buf).is_err());
+        assert_eq!(control.snapshot().bytes, 18);
+    }
+
+    #[test]
+    fn empty_part_sends_zero_bytes_and_preserves_a_permanent_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/empty", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            drop(listener);
+            let request = crate::pikpak::read_test_http_request(&mut socket).unwrap();
+            assert!(request.starts_with("PUT /empty "));
+            assert!(request.ends_with("\r\n\r\n"));
+            write_response(&mut socket, 403, "Forbidden", b"");
+        });
+        let http = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let control = UploadControl::default();
+        control.update("empty", "Uploading", 0, 0);
+        let response = send_upload_part(|| http.put(&url), Vec::new(), 0, Some(&control)).unwrap();
+        assert_eq!(response.status(), 403);
+        let progress = control.snapshot();
+        assert_eq!(
+            (progress.bytes, progress.total, progress.completed),
+            (0, 0, 0)
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn put_streams_progress_before_ack_and_replays_only_the_failed_part() {
+        use std::io::{BufRead, BufReader};
+        use std::time::Duration;
+
+        const LEN: usize = 10 * 1024 * 1024;
+        let total = 2 * LEN as u64;
+        let root = temp_dir("multipart-progress");
+        let path = root.join("file.bin");
+        fs::write(
+            &path,
+            (0..total).map(|i| (i % 251) as u8).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let control = UploadControl::default();
+        let observer = control.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let oss = OssArgs {
+            object_url: format!("http://{}/key", listener.local_addr().unwrap()),
+            key: "key".into(),
+            bucket: "bucket".into(),
+            access_key_id: "test".into(),
+            access_key_secret: "test".into(),
+            security_token: "test".into(),
+        };
+        let server = std::thread::spawn(move || {
+            for (part, reject) in [(1, false), (2, true), (2, false)] {
+                let part_start = (part - 1) * LEN;
+                let part_end = (part * LEN) as u64;
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+                }
+                assert!(headers.starts_with(&format!("PUT /key?partNumber={part}&uploadId=test ")));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains(&format!("\r\ncontent-length: {LEN}\r\n"))
+                );
+                let mut saw_partial = false;
+                let mut buf = [0; 32 * 1024];
+                for start in (0..LEN).step_by(buf.len()) {
+                    reader.read_exact(&mut buf).unwrap();
+                    let progress = observer.snapshot();
+                    assert_eq!(progress.stage, "Uploading");
+                    assert_eq!(progress.total, total);
+                    assert_eq!(progress.completed, 0);
+                    assert!(
+                        ((part_start + start + buf.len()) as u64..=part_end)
+                            .contains(&progress.bytes)
+                    );
+                    saw_partial |= progress.bytes < part_end;
+                    assert!(
+                        buf.iter()
+                            .enumerate()
+                            .all(|(i, &b)| b == ((part_start + start + i) % 251) as u8)
+                    );
+                }
+                assert!(
+                    saw_partial,
+                    "expected a byte count within part {part} before its response"
+                );
+                assert_eq!(observer.snapshot().bytes, part_end);
+                if reject {
+                    write_response(&mut socket, 503, "Service Unavailable", b"");
+                } else {
+                    write!(socket, "HTTP/1.1 200 OK\r\nETag: part-{part}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+        });
+        let mut client = PikPak::with_session_path(root.join("session.json")).unwrap();
+        client.http = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let etags = client
+            .oss_upload_chunks(&oss, "test", &path, total, Some(&control))
+            .unwrap();
+        assert_eq!(etags, ["part-1", "part-2"]);
+        fs::remove_dir_all(root).unwrap();
+        server.join().unwrap();
     }
 
     fn upload_test_client(base_url: String, session_path: &Path) -> PikPak {

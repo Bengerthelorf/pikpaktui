@@ -62,7 +62,7 @@ def smoke(library, work):
     gcid = hashlib.sha1(hashlib.sha1(upload.read_bytes()).digest()).hexdigest().upper()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges"],
+    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
                     source="github-actions" if "GITHUB_SHA" in os.environ else "local-worktree")
 
     # Each pair specifies a request and the v1 response fields it must preserve.
@@ -88,6 +88,7 @@ def smoke(library, work):
         cases.extend([
             (dict(op="transfer_begin", kind=kind, **transfer), {"value": None}),
             (dict(op="transfer_progress", **transfer), {"value": progress}),
+            (dict(op="transfer_status", **transfer), {"value": progress}),
             (dict(op="transfer_stop", **transfer), {"value": None}),
             (dict(op=kind, id="file", path=str(upload), **transfer), {"code": "request"}),
             (dict(op="transfer_end", **transfer), {"value": None}),

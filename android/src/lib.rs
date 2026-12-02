@@ -195,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges"],
+                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
             }));
         }
         "folder_stats_begin" => {
@@ -284,6 +284,7 @@ fn dispatch(args: &Value) -> Result<Value> {
             check_active_client(&client)?;
             return Ok(stats_reply(&stats));
         }
+        "transfer_status" => return transfer_request("transfer_progress", args),
         "transfer_begin" | "transfer_stop" | "transfer_progress" | "transfer_end" => {
             return transfer_request(op, args);
         }
