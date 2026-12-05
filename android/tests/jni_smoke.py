@@ -62,7 +62,7 @@ def smoke(library, work):
     gcid = hashlib.sha1(hashlib.sha1(upload.read_bytes()).digest()).hexdigest().upper()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
+    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "drive_list_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
                     source="github-actions" if "GITHUB_SHA" in os.environ else "local-worktree")
 
     # Each pair specifies a request and the v1 response fields it must preserve.
@@ -70,6 +70,7 @@ def smoke(library, work):
         ("{", {"code": "request"}),
         (dict(op="core_info"), {"value": metadata}),
         (dict(op="files"), {"code": "auth"}),
+        (dict(op="drive_list_cached", parent=""), {"code": "auth"}),
         (dict(op="playback_owner"), {"code": "auth"}),
         (dict(op="drive_search_cached", query="x"), {"code": "auth"}),
         (dict(op="init", path=str(work / "missing.json")), {"value": False}),

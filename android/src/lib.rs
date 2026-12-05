@@ -195,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
+                "capabilities": ["folder_index", "drive_search_cached", "drive_list_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
             }));
         }
         "folder_stats_begin" => {
@@ -211,6 +211,13 @@ fn dispatch(args: &Value) -> Result<Value> {
             let key = required(args, "scan")?;
             SCANS.lock().unwrap_or_else(|e| e.into_inner()).cancel(key);
             return Ok(Value::Null);
+        }
+        "drive_list_cached" => {
+            let parent = args["parent"].as_str().context("expected a parent ID")?;
+            let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;
+            let entries = encode(client.mobile_list_cached(parent)?)?;
+            check_active_client(&client)?;
+            return Ok(entries);
         }
         "drive_search_cached" => {
             let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;

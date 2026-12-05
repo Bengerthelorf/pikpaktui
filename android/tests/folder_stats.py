@@ -3,11 +3,13 @@ import json
 import os
 import queue
 import select
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -198,6 +200,74 @@ class FolderScans(unittest.TestCase):
         self.assertIsNone(self.value("folder_index_sync", scan="refresh", force_full=True))
         self.size("A", 10, "refresh")
 
+    def test_cached_listing_reads_only_visible_direct_children_for_current_account(self):
+        def cached(parent):
+            return self.value("drive_list_cached", parent=parent)
+
+        self.assertIsNone(cached(""))  # The initial session has no stable account ID.
+        session = self.account("list-shared", "list-owner")
+        self.assertEqual(self.request("drive_list_cached")["code"], "request")
+        self.assertEqual(self.request("drive_list_cached", parent=1)["code"], "request")
+        self.assertIsNone(cached(""))
+        photo = dict(entry("photo", "nested", 123), name="相片.jpg",
+                     created_time="2026-11-20T01:00:00Z", modified_time="2026-11-21T01:00:00Z",
+                     tags=[{"name": "STAR"}], thumbnail_link="https://example.invalid/photo.jpg")
+        rows = [entry("A"), entry("nested", "A"), entry("empty", "A"), photo]
+        self.begin()
+        self.expect("GET", FILES, "*", {"files": rows, "sync_time": "2026-11-25T10:00:00Z"})
+        self.value("folder_index_sync", scan="scan")
+
+        # Compare the wire format with ordinary files. Any extra HTTP request fails tearDown.
+        self.listing("nested", [photo])
+        expected = [dict(row, parent_id="nested") for row in self.value("files", parent="nested")]
+        self.assertEqual(cached("nested"), expected)
+        self.assertEqual(cached(""), [dict(id="A", name="A", kind="Folder", parent_id="", size=0,
+                                          created_time="", modified_time="", starred=False, thumbnail_link=None)])
+        self.assertCountEqual([row["id"] for row in cached("A")], ["nested", "empty"])
+        self.assertEqual(cached("empty"), [])
+        self.assertIsNone(cached("photo"))
+        self.assertIsNone(cached("missing"))
+
+        self.value("logout", path=str(session))
+        self.account("list-shared", "other-list-owner")
+        self.assertIsNone(cached("nested"))
+        self.value("logout", path=str(session))
+        self.account("list-shared", "list-owner")
+        self.assertEqual(cached("nested"), expected)
+
+        self.begin("detach")
+        self.expect("GET", FILES, "*", {"files": [dict(id="A", trashed=True)],
+                    "sync_time": "2026-11-25T10:01:00Z"})
+        self.value("folder_index_sync", scan="detach")
+        self.assertEqual(cached(""), [])
+        self.assertIsNone(cached("A"))
+        self.assertIsNone(cached("nested"))
+        self.value("drive_search_clear")
+        self.assertIsNone(cached(""))
+
+    def test_cached_listing_leaves_old_and_unreadable_indexes_untouched(self):
+        self.account("list-old", "old-list-owner")
+        directory = self.work / "folder-index"
+        before = set(directory.glob("*.sqlite3"))
+        self.begin()
+        self.expect("GET", FILES, "*", {"files": DRIVE, "sync_time": "2026-11-25T10:00:00Z"})
+        self.value("folder_index_sync", scan="scan")
+        path, = set(directory.glob("*.sqlite3")) - before
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("""
+                ALTER TABLE items DROP COLUMN created;
+                ALTER TABLE items DROP COLUMN starred;
+                ALTER TABLE items DROP COLUMN thumbnail;
+                PRAGMA user_version=2;
+            """)
+        old = path.read_bytes()
+        self.assertIsNone(self.value("drive_list_cached", parent="C"))
+        self.assertEqual(path.read_bytes(), old)
+        self.assertEqual(self.value("folder_stats_cached", ids=["A"])["A"]["bytes"], "10")
+        path.write_bytes(b"invalid SQLite database")
+        self.assertIsNone(self.value("drive_list_cached", parent=""))
+        self.assertEqual(path.read_bytes(), b"invalid SQLite database")
+
     def test_filename_search_shares_the_checkpoint_and_renames_by_delta(self):
         path = self.account("search-shared", "search-owner")
         args = dict(query="三上", sort="Name", descending=False, folder_stats=False, limit=300)
@@ -313,6 +383,7 @@ class FolderScans(unittest.TestCase):
         self.line('async indexing {"op":"folder_index_sync","scan":"delta"}')
         self.assertTrue(started.wait(5))
         self.assertEqual(self.value("folder_stats_cached", ids=["A"])["A"]["bytes"], "10")
+        self.assertEqual([row["id"] for row in self.value("drive_list_cached", parent="A")], ["a-file"])
         self.value("folder_stats_cancel", scan="delta")
         release.set()
         self.assertEqual(self.line("join indexing")["code"], "cancelled")

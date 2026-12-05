@@ -36,6 +36,7 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `files`, `starred`, `trash`, `info`, `links`, `text` | List entries, inspect a file, obtain stream and download URLs, or return a bounded text preview. |
 | `folder_stats_begin`, `folder_stats`, `folder_stats_cancel` | Register a caller-generated `scan` key, query by folder `id` (empty for root), then release the key with cancel. A query may omit `scan`. Results contain decimal-string `bytes`, nullable `modified_at` and boolean `is_empty`. Cancelled scans return code `cancelled`. |
 | `folder_stats_cached`, `folder_index_sync` | Available when `core_info.value.capabilities` contains `"folder_index"`. Batch-read the last committed folder totals offline, or synchronize the current account's index using a registered scan. |
+| `drive_list_cached` | Available when `core_info.value.capabilities` contains `"drive_list_cached"`. Read one folder’s direct children offline. |
 | `drive_search_cached`, `drive_search_clear` | Available when `core_info.value.capabilities` contains `"drive_search_cached"`. Read a page of filename matches from the current account’s committed index or clear its cached search data. |
 | `mkdir`, `rename`, `move`, `copy`, `star`, `unstar`, `remove`, `restore`, `destroy`, `empty_trash` | Drive mutations. Code `pending` indicates a mutation may have been accepted, so refresh state before retrying. |
 | `offline`, `tasks`, `retry_task`, `delete_tasks`, `account`, `events` | Submit and manage offline tasks, read account information and events. |
@@ -99,6 +100,14 @@ If synchronization fails, existing `folder_stats` callers use the scoped travers
 1. Check `core_info` for the optional `folder_index` capability. On a worker, call `{"op":"folder_stats_cached","ids":["","folder-id"]}`. The response maps each requested ID to its last committed statistics or `null` on a miss. The empty string identifies the drive root. A completed empty folder returns `{"bytes":"0","modified_at":null,"is_empty":true}`. This read uses no network, including after an app restart. A hit can predate changes made on another device.
 2. To update the snapshot, register a scan and run `{"op":"folder_index_sync","scan":"view-42"}` on a worker. Success returns `{"value":null}`. Batch-read the same IDs again to update the display. Errors and cancellation leave the previous committed snapshot available. The existing `folder_stats_cancel` operation cancels the sync.
 3. A manual refresh uses the same incremental synchronization. Pass `"force_full":true` to `folder_index_sync` when deliberately rebuilding the index from a full listing. Use a new registration for the next incremental refresh.
+
+### Listing a folder offline
+
+Call `{"op":"drive_list_cached","parent":"folder-id"}` on a worker. The `parent` string is required. Use `""` for the drive root. The call reads the current account’s last committed `folder_index_sync` snapshot without contacting the server or starting a sync.
+
+The response’s `value` is an array of direct children. Each entry includes `parent_id` and the usual `files` fields `id`, `name`, `kind`, `size`, `created_time`, `modified_time`, `starred` and `thumbnail_link`. The synthetic root never appears in the array. Cached metadata can be stale, including thumbnail URLs.
+
+`{"value":[]}` means the indexed folder is empty. `{"value":null}` means there is no complete readable listing snapshot (including older statistics-only indexes), or the requested ID does not identify a folder reachable from the drive root.
 
 ### Searching the persistent index
 

@@ -52,6 +52,14 @@ pub(super) struct NeedsFull(&'static str);
 
 pub(super) struct IndexStore(Connection);
 
+#[cfg(pikpak_android_jni)]
+#[derive(serde::Serialize)]
+pub(crate) struct CachedEntry {
+    parent_id: String,
+    #[serde(flatten)]
+    entry: super::Entry,
+}
+
 const SCHEMA: &str = "
     CREATE TABLE checkpoint (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -127,6 +135,14 @@ fn presentation_ready(db: &Connection) -> Result<bool> {
         [],
         |r| r.get(0),
     )?)
+}
+
+#[cfg(pikpak_android_jni)]
+fn presentation_checkpoint(db: &Connection) -> Result<Option<Checkpoint>> {
+    if !presentation_ready(db)? {
+        return Ok(None);
+    }
+    Ok(checkpoint(db)?.filter(|c| c.full_at > 0))
 }
 
 fn checkpoint(db: &Connection) -> Result<Option<Checkpoint>> {
@@ -235,15 +251,49 @@ impl IndexStore {
     }
 
     #[cfg(pikpak_android_jni)]
+    pub(super) fn mobile_list(&self, parent: &str) -> Result<Option<Vec<CachedEntry>>> {
+        // Pin readiness, ancestor visibility and children to the same commit.
+        let tx = self.0.unchecked_transaction()?;
+        if presentation_checkpoint(&tx)?.is_none() || get(&tx, parent)?.is_none() {
+            return Ok(None);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT id,name,folder,size,created,modified,starred,thumbnail
+             FROM items WHERE parent=?1 AND id<>''",
+        )?;
+        let mut rows = stmt.query([parent])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            entries.push(CachedEntry {
+                parent_id: parent.to_owned(),
+                entry: super::Entry {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: if row.get(2)? {
+                        EntryKind::Folder
+                    } else {
+                        EntryKind::File
+                    },
+                    size: row.get::<_, String>(3)?.parse()?,
+                    created_time: row.get(4)?,
+                    modified_time: row.get(5)?,
+                    starred: row.get(6)?,
+                    thumbnail_link: row.get(7)?,
+                    phase: None,
+                    audit: None,
+                },
+            });
+        }
+        Ok(Some(entries))
+    }
+
+    #[cfg(pikpak_android_jni)]
     pub(super) fn mobile_search(
         &self,
         query: &super::MobileSearchQuery,
     ) -> Result<Option<super::MobileSearchPage>> {
         let tx = self.0.unchecked_transaction()?;
-        if !presentation_ready(&tx)? {
-            return Ok(None);
-        }
-        let Some(cp) = checkpoint(&tx)?.filter(|c| c.full_at > 0) else {
+        let Some(cp) = presentation_checkpoint(&tx)? else {
             return Ok(None);
         };
         Ok(Some(super::mobile_search::page(&tx, query, cp.checked_at)?))
@@ -1242,6 +1292,8 @@ mod tests {
                     sink(file("x", "", 9, ""))?;
                     let reader = IndexStore::open_readonly(&path)?;
                     assert_eq!(reader.get("")?, Some(stats(3, None, false)));
+                    #[cfg(pikpak_android_jni)]
+                    assert_eq!(reader.mobile_list("")?.unwrap()[0].entry.size, 3);
                     Ok(cp(2))
                 },
                 |_, _| unreachable!("unexpected scoped call"),

@@ -189,6 +189,31 @@ impl Drop for Leader<'_> {
 
 impl PikPak {
     #[cfg(pikpak_android_jni)]
+    pub(crate) fn mobile_list_cached(
+        &self,
+        parent: &str,
+    ) -> Result<Option<Vec<super::index_store::CachedEntry>>> {
+        let generation = self.listing_generation();
+        let account = match self.index_account() {
+            Err(e) if matches!(e.downcast_ref(), Some(UnsupportedIndex::MissingAccountId)) => {
+                return Ok(None);
+            }
+            other => other?,
+        };
+        let path = self.index_path(&account)?;
+        // Missing, incompatible and unreadable snapshots are cache misses.
+        // Keep session and generation failures outside that fallback.
+        let entries = IndexStore::open_readonly(&path)
+            .and_then(|store| store.mobile_list(parent))
+            .unwrap_or(None);
+        ensure!(
+            generation.strong_count() > 0 && self.index_account()? == account,
+            FolderStatsError::Cancelled
+        );
+        Ok(entries)
+    }
+
+    #[cfg(pikpak_android_jni)]
     pub fn mobile_search_cached(
         &self,
         query: &super::MobileSearchQuery,
