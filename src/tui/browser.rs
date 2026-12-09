@@ -49,6 +49,10 @@ const MAX_INLINE_IMAGES: usize = 256;
 const MAX_FILE_PREVIEWS: usize = 24;
 const CURSOR_SETTLE: Duration = Duration::from_millis(300);
 
+const MIN_AUTO_PANE_WIDTH: usize = 40;
+const MAX_AUTO_TARGET_WIDTH: usize = 72;
+const MAX_AUTO_PANES: usize = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PaneKind {
     Active,
@@ -139,18 +143,26 @@ pub(super) fn pane_plan_with_name_width(
     // includes CJK and emoji; a percentile prevents one huge filename from
     // collapsing an otherwise readable layout. Use the whole directory so
     // moving the cursor never changes the number of panes.
-    let min_width = config.column_min_width.max(16) as usize;
-    let fitting = (width as usize / min_width).max(1);
+    let width = usize::from(width);
+    let min_width = usize::from(config.column_min_width.max(16));
     let (count, requested) = match config.columns {
-        ColumnCount::Fixed(n) => (n.max(1).min(fitting), Some(n.max(1))),
+        ColumnCount::Fixed(n) => {
+            let requested = n.max(1);
+            (requested.min((width / min_width).max(1)), Some(requested))
+        }
         ColumnCount::Auto => {
             let thumb_width = if config.inline_thumbnails {
                 config.inline_thumbnail_size.dimensions().0 as usize + 1
             } else {
                 0
             };
-            let preferred = (name_width + 12 + thumb_width).clamp(min_width, min_width.max(56));
-            ((width as usize / preferred).max(1).min(fitting), None)
+            // Use spare cells to widen panes once the browser has enough
+            // room for the current directory, its parents and previews.
+            let min_width = min_width.max(MIN_AUTO_PANE_WIDTH);
+            let preferred = name_width
+                .saturating_add(12 + thumb_width)
+                .clamp(min_width, min_width.max(MAX_AUTO_TARGET_WIDTH));
+            ((width / preferred).clamp(1, MAX_AUTO_PANES), None)
         }
     };
     let preview_slots = usize::from(config.show_preview && count > 1);
@@ -1366,12 +1378,12 @@ mod tests {
         let mut short: Vec<_> = (0..20).map(|i| folder(&format!("item{i}"))).collect();
         short.push(folder(&"x".repeat(2000)));
         let count = pane_plan(&config, 160, 1, &short, 0).panes.len();
-        assert_eq!(count, 5);
+        assert_eq!(count, 4);
         assert_eq!(pane_plan(&config, 160, 1, &short, 20).panes.len(), count);
         let wide: Vec<_> = (0..20)
-            .map(|_| folder("目录名称很长需要更多宽度"))
+            .map(|_| folder("目录名称很长需要更多宽度的文件"))
             .collect();
-        assert!(pane_plan(&config, 160, 1, &wide, 0).panes.len() < count);
+        assert_eq!(pane_plan(&config, 160, 1, &wide, 0).panes.len(), 3);
     }
 
     #[test]

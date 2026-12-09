@@ -955,6 +955,7 @@ mod tests {
     #[test]
     fn last_sibling_expands_descendants_and_clicking_promotes_the_full_path() {
         let mut app = handdraw_fixture();
+        app.config.columns = ColumnCount::Fixed(6);
         render(&app, 180, 20);
         let hits = app.browser.hits.borrow().clone();
         assert_eq!(hits.len(), 6);
@@ -986,25 +987,87 @@ mod tests {
     fn auto_count_remains_stable_when_entering_long_names_and_reacts_to_resize() {
         let mut app = handdraw_fixture();
         render(&app, 180, 20);
-        assert_eq!(app.browser.hits.borrow().len(), 6);
+        assert_eq!(app.browser.hits.borrow().len(), 4);
         let po = app.current_entry().unwrap().clone();
         app.enter_directory(po);
         render(&app, 180, 20);
         assert_eq!(
             app.browser.hits.borrow().len(),
-            6,
+            4,
             "directory names must not change an established layout"
         );
         app.config.inline_thumbnail_size = InlineThumbnailSize::Large;
         render(&app, 180, 20);
         assert_eq!(
             app.browser.hits.borrow().len(),
-            6,
+            4,
             "thumbnail size shortcuts must not collapse the column layout"
         );
         render(&app, 80, 20);
-        assert!(app.browser.hits.borrow().len() < 6);
+        assert_eq!(app.browser.hits.borrow().len(), 2);
         assert_eq!(app.config.columns, ColumnCount::Auto);
+    }
+
+    #[test]
+    fn auto_browser_keeps_rendered_panes_readable_across_terminal_widths() {
+        let mut app = handdraw_fixture();
+        let rendered_widths = |app: &App, width| {
+            render(app, width, 20);
+            let mut widths: Vec<_> = app
+                .browser
+                .hits
+                .borrow()
+                .iter()
+                .map(|hit| hit.area.width)
+                .collect();
+            widths.sort_unstable();
+            widths
+        };
+        for (width, expected) in [
+            (79, vec![79]),
+            (80, vec![40; 2]),
+            (120, vec![40; 3]),
+            (160, vec![40; 4]),
+            (180, vec![45; 4]),
+            (200, vec![40; 5]),
+            (257, vec![51, 51, 51, 52, 52]),
+            (320, vec![64; 5]),
+            (480, vec![96; 5]),
+        ] {
+            assert_eq!(
+                rendered_widths(&app, width),
+                expected,
+                "terminal width {width}"
+            );
+        }
+
+        app.config.column_min_width = 100;
+        assert_eq!(rendered_widths(&app, 320), [106, 107, 107]);
+        app.config.column_min_width = 28;
+        app.config.columns = ColumnCount::Fixed(8);
+        assert_eq!(rendered_widths(&app, 320), [40; 8]);
+    }
+
+    #[test]
+    fn auto_browser_preserves_the_name_of_a_selected_unicode_clip() {
+        let mut app = fixture();
+        app.config.columns = ColumnCount::Auto;
+        app.entries[1] = entry("clip", EntryKind::File, "项目片段 final-cut.mp4");
+        app.selected = 1;
+
+        let terminal = render(&app, 120, 20);
+        let hits = app.browser.hits.borrow();
+        let active = hits
+            .iter()
+            .find(|hit| hit.kind == PaneKind::Active)
+            .unwrap();
+        let y = active.rows[1].top;
+        let buffer = terminal.backend().buffer();
+        let row = (active.area.x..active.area.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>();
+        assert!(row.contains("项 目 片 段"));
+        assert!(row.contains("final-cut.mp4"), "{row}");
     }
 
     #[test]

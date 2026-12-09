@@ -10,12 +10,12 @@ Launch with `pikpaktui` (no arguments). On first run a login form appears. After
 ## File Browser
 
 Set `columns = "auto"` or a positive integer such as `4`, `5`, or `6` in
-Settings or `config.toml`. Auto mode uses terminal width, minimum pane width,
-and filename display width (including wide Chinese characters). Once established,
-the auto count stays stable while navigating; resizing or changing layout settings
-recalculates it. Fixed counts
-show fewer readable panes when the window is too narrow; the active pane's
-footer shows the visible/configured count.
+Settings or `config.toml`. Auto mode fits up to five panes, targeting at least
+40 terminal cells per pane. Long filenames (including wide characters), inline
+thumbnails, and a higher `column_min_width` can increase the target width. The
+auto count stays stable while navigating and recalculates when the terminal
+width or the configured minimum changes. Fixed counts show fewer panes when
+the window is too narrow. The active pane's footer shows the visible/configured count.
 
 The highlighted pane is the directory receiving keyboard commands. Entering
 folders moves it to the right; deeper paths shift earlier ancestors off screen
