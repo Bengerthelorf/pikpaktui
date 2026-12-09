@@ -37,6 +37,7 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `folder_stats_begin`, `folder_stats`, `folder_stats_cancel` | Register a caller-generated `scan` key, query by folder `id` (empty for root), then release the key with cancel. A query may omit `scan`. Results contain decimal-string `bytes`, nullable `modified_at` and boolean `is_empty`. Cancelled scans return code `cancelled`. |
 | `folder_stats_cached`, `folder_index_sync` | Available when `core_info.value.capabilities` contains `"folder_index"`. Batch-read the last committed folder totals offline, or synchronize the current account's index using a registered scan. |
 | `drive_list_cached` | Available when `core_info.value.capabilities` contains `"drive_list_cached"`. Read one folder’s direct children offline. |
+| `drive_media_index_version`, `drive_media_index_snapshot`, `drive_media_index_delta` | Available when capabilities contains `"drive_media_index"`. Read a revision or a paged media library tree from the committed account index. |
 | `drive_search_cached`, `drive_search_clear` | Available when `core_info.value.capabilities` contains `"drive_search_cached"`. Read a page of filename matches from the current account’s committed index or clear its cached search data. |
 | `mkdir`, `rename`, `move`, `copy`, `star`, `unstar`, `remove`, `restore`, `destroy`, `empty_trash` | Drive mutations. Code `pending` indicates a mutation may have been accepted, so refresh state before retrying. |
 | `offline`, `tasks`, `retry_task`, `delete_tasks`, `account`, `events` | Submit and manage offline tasks, read account information and events. |
@@ -108,6 +109,16 @@ Call `{"op":"drive_list_cached","parent":"folder-id"}` on a worker. The `parent`
 The response’s `value` is an array of direct children. Each entry includes `parent_id` and the usual `files` fields `id`, `name`, `kind`, `size`, `created_time`, `modified_time`, `starred` and `thumbnail_link`. The synthetic root never appears in the array. Cached metadata can be stale, including thumbnail URLs.
 
 `{"value":[]}` means the indexed folder is empty. `{"value":null}` means there is no complete readable listing snapshot (including older statistics-only indexes), or the requested ID does not identify a folder reachable from the drive root.
+
+### Local media index
+
+All three operations read the current account’s committed index without contacting the server or scheduling a sync. A successful call returns an object with `state`, `revision`, `entries`, `removed_ids`, and `next_after`. Each entry has the same fields as a `drive_list_cached` entry.
+
+- Call `{"op":"drive_media_index_version"}` to compare the opaque index revision. The revision changes when an indexed entry changes. A successful no-op sync preserves it.
+- Call `{"op":"drive_media_index_snapshot","folder_id":"folder-id","limit":500}` to read the selected folder’s descendants, including folders and files. The selected folder itself is excluded. Use `""` or omit `folder_id` for the drive root. A known empty folder returns `ready` with empty arrays. A missing, detached or non-folder ID returns `missing`.
+- Call `{"op":"drive_media_index_delta","folder_id":"folder-id","from_revision":"saved-revision"}` to update a previously read tree. Merge `entries` by ID and remove `removed_ids`. Folder entries can change name or parent, which changes the paths through that branch. A branch with descendants crossing the scope boundary can return `reset_required`. Read a fresh snapshot for that scope in this case.
+
+Pass each response’s `next_after` as `after` with the response’s `revision` and the same operation, folder and starting revision. The page size is 1 to 500, with a default of 500. A null cursor ends the sequence. Apply a complete sequence atomically. If a commit supersedes its revision during paging, discard the partial sequence and start again. Use a fresh snapshot when a saved revision has expired or belongs to an earlier account or index. An incomplete or cleared index returns `unavailable` with a null revision.
 
 ### Searching the persistent index
 

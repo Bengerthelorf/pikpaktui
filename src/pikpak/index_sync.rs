@@ -214,6 +214,31 @@ impl PikPak {
     }
 
     #[cfg(pikpak_android_jni)]
+    pub(crate) fn mobile_media_index(
+        &self,
+        request: super::MediaRequest,
+    ) -> Result<super::MediaResult> {
+        let generation = self.listing_generation();
+        let account = match self.index_account() {
+            Err(error) if error.is::<UnsupportedIndex>() => {
+                return Ok(super::MediaResult::unavailable());
+            }
+            other => other?,
+        };
+        let path = self.index_path(&account)?;
+        let result = if path.try_exists()? {
+            IndexStore::read_media(&path, request)?
+        } else {
+            super::MediaResult::unavailable()
+        };
+        ensure!(
+            generation.strong_count() > 0 && self.index_account()? == account,
+            FolderStatsError::Cancelled
+        );
+        Ok(result)
+    }
+
+    #[cfg(pikpak_android_jni)]
     pub fn mobile_search_cached(
         &self,
         query: &super::MobileSearchQuery,

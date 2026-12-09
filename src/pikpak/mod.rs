@@ -9,6 +9,8 @@ mod file_info;
 mod files;
 mod folder_stats;
 mod index_store;
+#[cfg(pikpak_android_jni)]
+pub(crate) use index_store::{MediaPageQuery, MediaRequest, MediaResult};
 mod index_sync;
 pub(crate) mod interactive;
 #[cfg(pikpak_android_jni)]

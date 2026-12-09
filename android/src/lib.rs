@@ -195,7 +195,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "drive_list_cached", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
+                "capabilities": ["folder_index", "drive_search_cached", "drive_list_cached", "drive_media_index", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
             }));
         }
         "folder_stats_begin" => {
@@ -218,6 +218,26 @@ fn dispatch(args: &Value) -> Result<Value> {
             let entries = encode(client.mobile_list_cached(parent)?)?;
             check_active_client(&client)?;
             return Ok(entries);
+        }
+        "drive_media_index_version" | "drive_media_index_snapshot" | "drive_media_index_delta" => {
+            let client = interactive::read(&CLIENT)?.clone();
+            let Some(client) = client else {
+                return encode(pikpak::MediaResult::unavailable());
+            };
+            let page = || -> Result<pikpak::MediaPageQuery> {
+                serde_json::from_value(args.clone()).context("invalid media index page")
+            };
+            let request = match op {
+                "drive_media_index_version" => pikpak::MediaRequest::Version,
+                "drive_media_index_snapshot" => pikpak::MediaRequest::Snapshot(page()?),
+                _ => pikpak::MediaRequest::Delta {
+                    page: page()?,
+                    from_revision: required(args, "from_revision")?.to_owned(),
+                },
+            };
+            let result = client.mobile_media_index(request)?;
+            check_active_client(&client)?;
+            return encode(result);
         }
         "drive_search_cached" => {
             let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;

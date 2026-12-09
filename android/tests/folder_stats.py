@@ -268,6 +268,159 @@ class FolderScans(unittest.TestCase):
         self.assertIsNone(self.value("drive_list_cached", parent=""))
         self.assertEqual(path.read_bytes(), b"invalid SQLite database")
 
+    def test_media_index_pagination_scoped_delta_and_reset(self):
+        def version():
+            return self.value("drive_media_index_version")
+
+        def snapshot(folder_id="", **fields):
+            return self.value("drive_media_index_snapshot", folder_id=folder_id, **fields)
+
+        def delta(folder_id, old, **fields):
+            return self.value("drive_media_index_delta", folder_id=folder_id,
+                              from_revision=old, **fields)
+
+        def sync(rows, minute, full=False):
+            key = f"media-{minute}"
+            self.begin(key)
+            self.expect("GET", FILES, "*", {"files": rows,
+                        "sync_time": f"2026-11-25T10:{minute:02d}:00Z"})
+            self.value("folder_index_sync", scan=key, force_full=full)
+
+        self.assertIn("drive_media_index", self.value("core_info")["capabilities"])
+        self.assertEqual(version()["state"], "unavailable")
+        session = self.account("media-library", "media-owner")
+        self.assertEqual(snapshot()["state"], "unavailable")
+        film = dict(entry("film", "nested", 23), name="电影.mp4")
+        leaf = entry("leaf", "A", 34)
+        rows = [entry("A"), entry("B"), entry("empty"), entry("nested", "A"), film, leaf]
+        sync(rows, 0)
+        baseline = version()["revision"]
+        self.assertEqual(snapshot("empty")["state"], "ready")
+        self.assertEqual(snapshot("empty")["entries"], [])
+        self.assertEqual(snapshot("missing")["state"], "missing")
+        self.assertEqual(snapshot("film")["state"], "missing")
+
+        result = snapshot(limit=1)
+        ids = []
+        while True:
+            self.assertEqual(result["state"], "ready")
+            self.assertEqual(result["revision"], baseline)
+            ids.extend(row["id"] for row in result["entries"])
+            if result["next_after"] is None:
+                break
+            result = snapshot(limit=1, revision=baseline, after=result["next_after"])
+        self.assertCountEqual(ids, [row["id"] for row in rows])
+        self.assertEqual({row["id"] for row in snapshot("A")["entries"]},
+                         {"nested", "film", "leaf"})
+
+        sync(rows, 1, full=True)
+        self.assertEqual(version()["revision"], baseline)
+        sync([film], 2)
+        self.assertEqual(version()["revision"], baseline)
+        self.assertEqual(delta("A", baseline)["entries"], [])
+
+        page = snapshot("A", limit=1)
+        sync([dict(film, parent_id="B"), dict(id="leaf", trashed=True)], 3)
+        changed = version()["revision"]
+        self.assertNotEqual(changed, baseline)
+        self.assertEqual(snapshot("A", revision=baseline, after=page["next_after"])["state"],
+                         "reset_required")
+        self.assertEqual(delta("A", baseline)["entries"], [])
+        self.assertCountEqual(delta("A", baseline)["removed_ids"], ["film", "leaf"])
+        self.assertEqual([(row["id"], row["parent_id"]) for row in delta("B", baseline)["entries"]],
+                         [("film", "B")])
+        first = delta("", baseline, limit=1)
+        self.assertEqual(first["entries"][0]["id"], "film")
+        self.assertIsNotNone(first["next_after"])
+        second = delta("", baseline, limit=1, revision=changed, after=first["next_after"])
+        self.assertEqual(second["removed_ids"], ["leaf"])
+        self.assertIsNone(second["next_after"])
+
+        tree = dict(entry("nested", "A"), name="Branch")
+        child = dict(film, id="child", parent_id="nested")
+        sync([tree, child], 4)
+        before_move = version()["revision"]
+        sync([dict(tree, parent_id="B")], 5)
+        self.assertEqual(delta("A", before_move)["state"], "reset_required")
+        self.assertEqual(delta("B", before_move)["state"], "reset_required")
+        self.assertEqual(delta("empty", before_move)["state"], "ready")
+        self.assertEqual([(row["id"], row["parent_id"]) for row in delta("", before_move)["entries"]],
+                         [("nested", "B")])
+        self.assertEqual([row["id"] for row in snapshot("nested")["entries"]], ["child"])
+        before_trash = version()["revision"]
+        sync([dict(id="B", trashed=True)], 6)
+        self.assertEqual(delta("", before_trash)["state"], "reset_required")
+        self.assertEqual(snapshot("nested")["state"], "missing")
+        self.assertCountEqual([row["id"] for row in snapshot()["entries"]], ["A", "empty"])
+        last = version()["revision"]
+
+        self.value("logout", path=str(session))
+        self.account("media-library", "other-media-owner")
+        self.assertEqual(version()["state"], "unavailable")
+        # A revision from another committed account must also be rejected.
+        sync([entry("other", size=5)], 7)
+        self.assertEqual(delta("", last)["state"], "reset_required")
+        self.value("logout", path=str(session))
+        self.account("media-library", "media-owner")
+        self.assertEqual(version()["revision"], last)
+        self.value("drive_search_clear")
+        self.assertEqual(version()["state"], "unavailable")
+        sync([entry("empty")], 8)
+        self.assertEqual(delta("", last)["state"], "reset_required")
+
+    def test_media_revision_ignores_reconciled_detached_rows(self):
+        self.account("media-detached", "media-detached-owner")
+        self.begin()
+        rows = [entry("A"), *[entry(f"video-{i}", "A", i) for i in range(10001)]]
+        self.expect("GET", FILES, "*", {"files": rows, "sync_time": "2026-11-25T10:00:00Z"})
+        self.value("folder_index_sync", scan="scan")
+        self.begin("detach")
+        self.expect("GET", FILES, "*", {"files": [dict(id="A", trashed=True)],
+                    "sync_time": "2026-11-25T10:01:00Z"})
+        self.value("folder_index_sync", scan="detach")
+        revision = self.value("drive_media_index_version")["revision"]
+        self.assertEqual(self.value("drive_media_index_snapshot")["entries"], [])
+        self.begin("reconcile")
+        self.expect("GET", FILES, "*", {"files": [], "sync_time": "2026-11-25T10:02:00Z"})
+        self.value("folder_index_sync", scan="reconcile", force_full=True)
+        self.assertEqual(self.value("drive_media_index_version")["revision"], revision)
+
+    def test_media_delta_resets_a_restored_scope_and_its_descendants(self):
+        self.account("media-restore", "media-restore-owner")
+        root = [entry("A"), entry("B"), entry("nested", "A")]
+
+        def sync(key, minute, rows, full=False, new_folder=None):
+            self.begin(key)
+            self.expect("GET", FILES, "*", {"files": rows,
+                        "sync_time": f"2026-11-25T10:{minute:02}:00Z"})
+            if new_folder is not None:
+                self.listing(new_folder, [])
+            self.value("folder_index_sync", scan=key, force_full=full)
+
+        sync("baseline", 0, root + [entry("old", "nested", 15)])
+        baseline = self.value("drive_media_index_version")["revision"]
+        sync("detach", 1, [dict(id="A", trashed=True)])
+        sync("restore", 2, root + [entry("new", "nested", 20)], full=True)
+        restored = self.value("drive_media_index_version")["revision"]
+
+        def delta(scope, revision):
+            return self.value("drive_media_index_delta", folder_id=scope, from_revision=revision)
+
+        self.assertEqual(delta("A", baseline)["state"], "reset_required")
+        self.assertEqual(delta("nested", baseline)["state"], "reset_required")
+        self.assertEqual(delta("B", baseline)["state"], "ready")
+        snapshot = self.value("drive_media_index_snapshot", folder_id="nested")
+        self.assertEqual([row["id"] for row in snapshot["entries"]], ["new"])
+        sync("move-restored-descendant", 3, [entry("nested", "B")])
+        self.assertEqual(delta("nested", baseline)["state"], "reset_required")
+        self.assertEqual(delta("nested", restored)["state"], "ready")
+        after_move = self.value("drive_media_index_version")["revision"]
+        sync("increment", 4, [entry("next", "nested", 25), entry("new-folder", "B")],
+             new_folder="new-folder")
+        self.assertEqual([row["id"] for row in delta("nested", after_move)["entries"]], ["next"])
+        self.assertCountEqual([row["id"] for row in delta("", after_move)["entries"]],
+                              ["new-folder", "next"])
+
     def test_filename_search_shares_the_checkpoint_and_renames_by_delta(self):
         path = self.account("search-shared", "search-owner")
         args = dict(query="三上", sort="Name", descending=False, folder_stats=False, limit=300)

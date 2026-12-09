@@ -12,6 +12,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::drive_stats::RootListing;
 use super::{EntryKind, FolderStats, FolderStatsError};
 
+#[cfg(pikpak_android_jni)]
+mod media;
+#[cfg(pikpak_android_jni)]
+pub(crate) use media::{MediaPageQuery, MediaRequest, MediaResult};
+
 const VERSION: i64 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +63,31 @@ pub(crate) struct CachedEntry {
     parent_id: String,
     #[serde(flatten)]
     entry: super::Entry,
+}
+
+#[cfg(pikpak_android_jni)]
+impl CachedEntry {
+    fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
+        Ok(Self {
+            parent_id: row.get(1)?,
+            entry: super::Entry {
+                id: row.get(0)?,
+                name: row.get(2)?,
+                kind: if row.get(3)? {
+                    EntryKind::Folder
+                } else {
+                    EntryKind::File
+                },
+                size: row.get::<_, String>(4)?.parse()?,
+                created_time: row.get(5)?,
+                modified_time: row.get(6)?,
+                starred: row.get(7)?,
+                thumbnail_link: row.get(8)?,
+                phase: None,
+                audit: None,
+            },
+        })
+    }
 }
 
 const SCHEMA: &str = "
@@ -225,6 +255,8 @@ impl IndexStore {
                 )?;
             }
         }
+        #[cfg(pikpak_android_jni)]
+        media::install(&tx)?;
         tx.commit()?;
         Ok(Self(db))
     }
@@ -236,6 +268,21 @@ impl IndexStore {
         db.busy_timeout(Duration::from_secs(5))?;
         has_schema(&db)?;
         Ok(Self(db))
+    }
+
+    #[cfg(pikpak_android_jni)]
+    pub(super) fn read_media(path: &Path, request: MediaRequest) -> Result<MediaResult> {
+        let store = Self::open_readonly(path)?;
+        if !media::installed(&store.0)? {
+            // A committed baseline written by a pre-media core can be used
+            // offline. Install the journal once before exposing its revision.
+            if presentation_checkpoint(&store.0)?.is_none() {
+                return Ok(MediaResult::unavailable());
+            }
+            Self::open(path)?;
+        }
+        let tx = store.0.unchecked_transaction()?;
+        media::read(&tx, request)
     }
 
     pub(super) fn presentation_ready(&self) -> Result<bool> {
@@ -258,31 +305,13 @@ impl IndexStore {
             return Ok(None);
         }
         let mut stmt = tx.prepare(
-            "SELECT id,name,folder,size,created,modified,starred,thumbnail
+            "SELECT id,parent,name,folder,size,created,modified,starred,thumbnail
              FROM items WHERE parent=?1 AND id<>''",
         )?;
         let mut rows = stmt.query([parent])?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
-            entries.push(CachedEntry {
-                parent_id: parent.to_owned(),
-                entry: super::Entry {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    kind: if row.get(2)? {
-                        EntryKind::Folder
-                    } else {
-                        EntryKind::File
-                    },
-                    size: row.get::<_, String>(3)?.parse()?,
-                    created_time: row.get(4)?,
-                    modified_time: row.get(5)?,
-                    starred: row.get(6)?,
-                    thumbnail_link: row.get(7)?,
-                    phase: None,
-                    audit: None,
-                },
-            });
+            entries.push(CachedEntry::from_row(row)?);
         }
         Ok(Some(entries))
     }
@@ -438,17 +467,20 @@ impl IndexStore {
         tx.execute_batch(SCRATCH)?;
         let next = read(&mut |change| stage(&tx, change))?;
         drop(check(false)?);
-        if full {
-            tx.execute_batch(
-                "DELETE FROM items; INSERT INTO items(id,parent,folder,size,modified,total,created)
-                              VALUES('',NULL,1,'0','','0','');",
-            )?;
-        }
         if !full {
             hydrate_changed_folders(&tx, hydrate, || {
                 drop(check(false)?);
                 Ok(())
             })?;
+            discard_unchanged(&tx)?;
+        }
+        #[cfg(pikpak_android_jni)]
+        let media_changes = media::Changes::capture(&tx, full)?;
+        if full {
+            tx.execute_batch(
+                "DELETE FROM items; INSERT INTO items(id,parent,folder,size,modified,total,created)
+                              VALUES('',NULL,1,'0','','0','');",
+            )?;
         }
         prepare_changes(&tx, full)?;
         aggregate(&tx, || {
@@ -458,10 +490,14 @@ impl IndexStore {
         if let Some(root) = expected_root {
             validate_root(&tx, root)?;
         }
+        #[cfg(pikpak_android_jni)]
+        media_changes.publish(&tx)?;
         tx.execute(
             "INSERT OR REPLACE INTO checkpoint VALUES(1,?1,?2,?3)",
             params![next.cursor, next.full_at, next.checked_at],
         )?;
+        #[cfg(pikpak_android_jni)]
+        media::finish(&tx)?;
         tx.execute_batch("DELETE FROM staged; DELETE FROM work; DELETE FROM hydrate_dirs; DELETE FROM observed_children;")?;
         // The caller's guard can lock the account/generation through publication.
         let _guard = check(true)?;
@@ -598,17 +634,7 @@ fn hydrate_changed_folders(
     Ok(())
 }
 
-fn prepare_changes(db: &Connection, full: bool) -> Result<()> {
-    if !full {
-        let type_change: bool = db.query_row(
-            "
-        SELECT EXISTS(SELECT 1 FROM staged s JOIN items i ON i.id=s.id
-                      WHERE s.folder IS NOT NULL AND i.folder!=s.folder)",
-            [],
-            |r| r.get(0),
-        )?;
-        ensure!(!type_change, NeedsFull("changed item kind"));
-    }
+fn discard_unchanged(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
         DELETE FROM staged WHERE EXISTS(
@@ -621,6 +647,20 @@ fn prepare_changes(db: &Connection, full: bool) -> Result<()> {
         ) OR (folder IS NULL AND NOT EXISTS(SELECT 1 FROM items i WHERE i.id=staged.id));
     ",
     )?;
+    Ok(())
+}
+
+fn prepare_changes(db: &Connection, full: bool) -> Result<()> {
+    if !full {
+        let type_change: bool = db.query_row(
+            "
+        SELECT EXISTS(SELECT 1 FROM staged s JOIN items i ON i.id=s.id
+                      WHERE s.folder IS NOT NULL AND i.folder!=s.folder)",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(!type_change, NeedsFull("changed item kind"));
+    }
     db.execute_batch(
         "
         INSERT INTO work(id,old_parent,old_total)
