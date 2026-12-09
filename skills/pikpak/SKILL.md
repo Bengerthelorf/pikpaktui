@@ -1,176 +1,219 @@
 ---
 name: pikpak
-description: Manage PikPak cloud storage — browse, upload, download, stream, share, and organize files via CLI.
-version: 0.0.1
-metadata:
-  openclaw:
-    requires:
-      bins:
-        - pikpaktui
-    emoji: "☁️"
-    homepage: https://app.snaix.homes/pikpaktui/
+description: Manage PikPak cloud storage with the pikpaktui CLI. Use for browsing and inspecting files, organizing folders, trash operations, uploads and downloads, offline download tasks, shares, streaming, account information, or JSON-based automation.
+metadata: {"openclaw":{"emoji":"☁️","homepage":"https://app.snaix.homes/pikpaktui/","requires":{"bins":["pikpaktui"]}}}
 ---
 
 # PikPak Cloud Storage
 
-You can manage PikPak cloud storage using the `pikpaktui` CLI. This skill covers file management, transfers, sharing, and cloud downloads.
+Use `pikpaktui` to work with PikPak. Check `pikpaktui <command> --help`
+for the flags supported by the installed version.
 
-## Authentication
+## Operating rules
 
-The user must be logged in before any command works. If a command fails with an auth error, ask the user to log in first:
+1. Start with `pikpaktui --version`. For authenticated work, check the active
+   account with `pikpaktui whoami -J`.
+2. If authentication is missing or expired, ask the user to log in directly
+   in the TUI (`pikpaktui`). Never ask the user to put a password in chat, and
+   never echo, log, or construct a command containing their password.
+3. Prefer `-J` / `--json` where the command supports it. Do not assume every
+   command supports JSON or dry-run; consult its help when uncertain.
+4. Use `-n` / `--dry-run` before broad or ambiguous mutations when supported.
+   A dry-run may still authenticate and resolve cloud paths, but it must not
+   perform the requested mutation.
+5. Prefer recoverable deletion with `rm` (moves items to trash). Never use
+   `rm -f`, `rm -rf`, `empty`, `share -D`, `tasks delete`, or `update` unless
+   the user explicitly authorized that exact state-changing action and scope.
+6. Creating a share exposes cloud content through a URL. Confirm the selected
+   paths, expiration, and password-protection intent before creating one.
+7. Cloud paths normally start with `/`. Upload sources and download
+   destinations are local filesystem paths; do not confuse them with cloud
+   paths.
+8. Quote paths containing spaces and magnet URLs containing shell metacharacters.
+   Use separate short flags such as `-m -c` and `-j 4`.
 
-```bash
-pikpaktui login -u user@example.com -p password
-```
-
-Environment variables `PIKPAK_USER` and `PIKPAK_PASS` are also supported.
-
-## File Management
-
-### List files
-
-```bash
-pikpaktui ls /                        # List root
-pikpaktui ls -l /Movies               # Long format (id, size, date)
-pikpaktui ls --tree --depth=2 /       # Tree view
-pikpaktui ls -J /Movies               # JSON output (for parsing)
-pikpaktui ls -s size -r /Movies       # Sort by size, reversed
-```
-
-Sort fields: `name`, `size`, `created`, `type`, `extension`, `none`.
-
-### Get file info
-
-```bash
-pikpaktui info /movie.mkv             # Human-readable
-pikpaktui info -J /movie.mkv          # JSON output
-```
-
-### Move / Copy / Rename
+## Inspect files and account state
 
 ```bash
-pikpaktui mv /file.txt /Archive/
-pikpaktui mv -t /Dest /a.txt /b.txt   # Batch move
-pikpaktui cp /file.txt /Backup/
-pikpaktui rename /old.txt new.txt
+pikpaktui ls /
+pikpaktui ls -l /Movies
+pikpaktui ls --tree --depth=2 /
+pikpaktui ls -J /Movies
+pikpaktui ls -s size -r /Movies
+
+pikpaktui info -J /Movies/movie.mkv
+pikpaktui cat /notes.txt
+pikpaktui link -J /Movies/movie.mkv
+pikpaktui link -m -c /Movies/movie.mkv
+
+pikpaktui whoami -J
+pikpaktui quota -J
+pikpaktui vip
+pikpaktui events -J 20
 ```
 
-All support `-n` / `--dry-run` to preview without executing.
+`ls` sort fields are `name`, `size`, `created`, `modified`,
+`content-modified`, `type`, `extension`, and `none`. Sorting by
+`content-modified` enables recursive folder statistics.
 
-### Create folder
+## Organize files
+
+Preview changes first when the scope is not already explicit:
 
 ```bash
-pikpaktui mkdir / NewFolder
-pikpaktui mkdir -p / path/to/deep/folder   # Create intermediate dirs
+pikpaktui mv -n /file.txt /Archive/
+pikpaktui mv -n -t /Archive /a.txt /b.txt
+pikpaktui cp -n /file.txt /Backup/
+pikpaktui cp -n -t /Backup /a.txt /b.txt
+pikpaktui rename -n /old.txt new.txt
+
+pikpaktui mkdir -n / NewFolder
+pikpaktui mkdir -n -p /path/to/deep/folder
 ```
 
-### Delete
+Repeat the same command without `-n` only after the target and scope are
+correct.
+
+Preview star changes with `-n`:
 
 ```bash
-pikpaktui rm /file.txt                # Move to trash
-pikpaktui rm -rf /old-folder          # Permanent delete, recursive
+pikpaktui star -n /movie.mkv /photo.jpg
+pikpaktui unstar -n /movie.mkv
+pikpaktui starred -J 100
 ```
 
-### Trash
+## Trash and permanent deletion
+
+`rm` without `-f` moves items to trash. A folder also requires `-r`.
 
 ```bash
-pikpaktui trash                       # List trashed files
-pikpaktui untrash file.txt            # Restore from trash
+pikpaktui rm -n /file.txt
+pikpaktui rm -n -r /old-folder
+pikpaktui rm /file.txt
+pikpaktui rm -r /old-folder
+
+pikpaktui trash -J 100
+pikpaktui untrash -n file.txt
+pikpaktui untrash file.txt
 ```
 
-### Star / Unstar
+Permanent deletion is not recoverable. Preview the exact scope first:
 
 ```bash
-pikpaktui star /movie.mkv /photo.jpg
-pikpaktui unstar /movie.mkv
-pikpaktui starred                     # List starred files
+pikpaktui rm -n -f /file.txt
+pikpaktui rm -n -rf /old-folder
+pikpaktui empty -n "old movie.mkv"
+pikpaktui empty -n --all
 ```
 
-## Downloads & Uploads
+Run the corresponding permanent command without `-n` only after explicit
+authorization. `empty` prompts for confirmation unless `-f` is supplied.
+Keep the confirmation prompt in normal use. The `--all` preview shows the
+batch fetched from the trash.
 
-### Download files
+## Download and upload
+
+Remote sources are cloud paths. Download outputs are local paths:
 
 ```bash
-pikpaktui download /movie.mkv                  # Download to current dir
-pikpaktui download -o output.mkv /movie.mkv    # Custom output name
-pikpaktui download -j4 -t ./local /Movies      # Concurrent, to local dir
+pikpaktui download -n /movie.mkv
+pikpaktui download -o output.mkv /movie.mkv
+pikpaktui download -n -j 4 -t ./local /Movies /Photos
+pikpaktui download -j 4 -t ./local /Movies /Photos
 ```
 
-### Upload files
+Cloud folders download recursively. Use `-j` to set 1–16 concurrent file
+downloads within each folder.
+
+Upload sources are local files. Destinations are cloud paths:
 
 ```bash
-pikpaktui upload file.txt                      # Upload to root
-pikpaktui upload -t /Remote a.txt b.txt        # Batch upload to folder
+pikpaktui upload -n ./file.txt /Remote
+pikpaktui upload ./file.txt /Remote
+pikpaktui upload -n -t /Remote ./a.txt ./b.txt
+pikpaktui upload -t /Remote ./a.txt ./b.txt
 ```
 
-### Get direct download URL
+## Offline downloads and tasks
+
+Preview a URL or magnet without creating a task:
 
 ```bash
-pikpaktui link /movie.mkv             # Print download URL
-pikpaktui link -mc /movie.mkv         # Media streams + copy to clipboard
-pikpaktui link -J /movie.mkv          # JSON output
+pikpaktui offline -p 'magnet:?xt=urn:btih:...'
+pikpaktui offline -n 'https://example.com/file.zip' --to /Downloads
+pikpaktui offline -n 'magnet:?xt=urn:btih:...' --to /Downloads --name Example
 ```
 
-## Cloud (Offline) Downloads
+Remove `-n` only when the user wants the server-side task created.
 
-Submit URLs or magnet links for server-side downloading:
+Inspect tasks:
 
 ```bash
-pikpaktui offline https://example.com/file.zip
-pikpaktui offline --to /Downloads magnet:?xt=...
+pikpaktui tasks -J 50
+pikpaktui tasks show -J TASK_ID
 ```
 
-### Manage tasks
+Retry and delete are state-changing. Preview when supported:
 
 ```bash
-pikpaktui tasks                       # List tasks
-pikpaktui tasks list 10               # Limit to 10
-pikpaktui tasks retry <task_id>       # Retry failed task
-pikpaktui tasks delete <task_id>      # Delete task
-pikpaktui tasks -J                    # JSON output
+pikpaktui tasks retry -n TASK_ID
+pikpaktui tasks delete -n TASK_ID
 ```
 
-## Sharing
+Run without `-n` only after authorization.
 
-### Create share link
+## Shares
+
+Read-only share operations:
 
 ```bash
-pikpaktui share /movie.mkv                    # Basic share
-pikpaktui share -p -d 7 /folder               # Password + 7-day expiry
-pikpaktui share -J /file.txt                  # JSON output
+pikpaktui share -l -J
+pikpaktui share -b 'https://mypikpak.com/s/SHARE_ID'
+pikpaktui share -b 'https://mypikpak.com/s/SHARE_ID' /Folder -p PASS_CODE -J
 ```
 
-### List / Save / Delete shares
+Create a share only after confirming exposure, expiration, and password
+protection:
 
 ```bash
-pikpaktui share -l                             # List your shares
-pikpaktui share -S https://mypikpak.com/s/abc  # Save share to drive
-pikpaktui share -S <url> -p <code> -t /Dest    # With password + dest
-pikpaktui share -D <share_id>                  # Delete share
+pikpaktui share -d 7 -J /movie.mkv
+pikpaktui share -p -d 7 -J /folder
 ```
 
-## Video Playback
-
-Stream videos to a local player (requires `player` configured in `~/.config/pikpaktui/config.toml`):
+Preview saving someone else's share into the drive:
 
 ```bash
-pikpaktui play /movie.mkv              # Original quality
-pikpaktui play /movie.mkv 1080         # Specific quality
+pikpaktui share -S -n 'https://mypikpak.com/s/SHARE_ID' -t /Dest
+pikpaktui share -S -n 'https://mypikpak.com/s/SHARE_ID' -p PASS_CODE -t /Dest
 ```
 
-## Account Info
+Remove `-n` only after verifying the listed contents and destination.
+Deleting an owned share with `share -D SHARE_ID` has no dry-run; require
+explicit authorization.
+
+## Playback
+
+Set the top-level `player` key in `~/.config/pikpaktui/config.toml` or in
+the config directory selected by `PIKPAKTUI_CONFIG_DIR`.
 
 ```bash
-pikpaktui quota                        # Storage usage
-pikpaktui quota -J                     # JSON output
-pikpaktui vip                          # VIP membership info
-pikpaktui events                       # Recent file events
+pikpaktui play /movie.mkv
+pikpaktui play /movie.mkv original
+pikpaktui play /movie.mkv 1080p
 ```
 
-## Tips
+Omit the quality argument to list available streams. Pass a quality name or
+a displayed stream number to launch the configured player.
 
-- Use `-J` / `--json` on most commands for machine-parseable output.
-- Use `-n` / `--dry-run` to preview destructive or batch operations.
-- All path arguments are cloud paths (e.g. `/Movies/file.mkv`), not local paths.
-- `pikpaktui update` self-updates the binary to the latest release.
-- Preview text files with `pikpaktui cat /notes.txt`.
+## Utilities
+
+```bash
+pikpaktui completions bash
+pikpaktui completions zsh
+pikpaktui completions fish
+pikpaktui completions powershell
+```
+
+Running `pikpaktui` without a command launches the interactive TUI.
+`pikpaktui update` replaces the installed binary and therefore requires the
+user's explicit authorization.
