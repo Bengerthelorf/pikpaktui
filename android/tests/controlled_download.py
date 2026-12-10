@@ -105,8 +105,10 @@ def check_controlled_download(java, work):
             token = dict(transfer="task")
             download = dict(op="download", id="file", path=str(dest), **token)
 
-            def begin():
+            def begin(rate=None):
                 call("transfer_begin", kind="download", **token)
+                if rate is not None:
+                    call("transfer_body_rate", bytes_per_second=rate, **token)
                 assert line("async file " + json.dumps(download)) is None
 
             def end():
@@ -193,6 +195,47 @@ def check_controlled_download(java, work):
                 assert dest.read_bytes() == b"previous destination"
                 assert call("transfer_progress", **token) == {"bytes": PREFIX, "total": SIZE}
                 end()
+                mode = "paced"
+                seed()
+                begin(512 * 1024)
+                def rate_window(seconds):
+                    start = time.monotonic()
+                    first = call("transfer_progress", **token)["bytes"]
+                    time.sleep(seconds)
+                    last = call("transfer_progress", **token)["bytes"]
+                    return round((last - first) / (time.monotonic() - start))
+
+                time.sleep(0.25)
+                first_rate = rate_window(1.8)
+                assert 360_000 <= first_rate <= 550_000, first_rate
+                assert len(requests) == 4, requests
+                initial_requests = list(requests)
+                call("transfer_body_rate", bytes_per_second=2 * 1024 * 1024, **token)
+                time.sleep(0.2)
+                second_rate = rate_window(1.8)
+                assert 1_450_000 <= second_rate <= 2_200_000, second_rate
+                assert requests == initial_requests, requests
+                call("transfer_body_rate", bytes_per_second=0, **token)
+                finish()
+                assert metadata_reads == 1, metadata_reads
+                print(json.dumps({"paced_bytes_per_second": [first_rate, second_rate],
+                                  "range_requests_before_uncap": len(initial_requests), "metadata_reads": metadata_reads}))
+
+                seed()
+                begin(64 * 1024)
+                time.sleep(0.3)
+                stop_start = time.monotonic()
+                call("transfer_stop", **token)
+                assert "error" in line("join file")
+                stop_delay = time.monotonic() - stop_start
+                assert stop_delay < 0.5, stop_delay
+                length = part.stat().st_size
+                assert content[:length] == part.read_bytes() and identity.exists()
+                end()
+                begin()
+                finish()
+                print(json.dumps({"paced_cancel_ms": round(stop_delay * 1000, 1),
+                                  "resume_prefix": length, "output_bytes": SIZE}))
             finally:
                 release.set()
                 jvm.stdin.close()

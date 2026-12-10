@@ -39,6 +39,9 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `drive_list_cached` | Available when `core_info.value.capabilities` contains `"drive_list_cached"`. Read one folder’s direct children offline. |
 | `drive_media_index_version`, `drive_media_index_snapshot`, `drive_media_index_delta` | Available when capabilities contains `"drive_media_index"`. Read a revision or a paged media library tree from the committed account index. |
 | `drive_search_cached`, `drive_search_clear` | Available when `core_info.value.capabilities` contains `"drive_search_cached"`. Read a page of filename matches from the current account’s committed index or clear its cached search data. |
+| `drive_search_filtered` | Available when `core_info.value.capabilities` contains `"drive_search_filtered"`. Read filtered pages from the current account with a snapshot token. |
+| `drive_space` | Available when `core_info.value.capabilities` contains `"drive_space"`. Browse cached folder totals, large files and empty folders. |
+| `drive_duplicate_scan`, `drive_duplicate_page` | The `drive_duplicates` capability adds resumable duplicate scans and pages for exact groups, group members and files that need review. |
 | `mkdir`, `rename`, `move`, `copy`, `star`, `unstar`, `remove`, `restore`, `destroy`, `empty_trash` | Drive mutations. Code `pending` indicates a mutation may have been accepted, so refresh state before retrying. |
 | `offline`, `tasks`, `retry_task`, `delete_tasks`, `account`, `events` | Submit and manage offline tasks, read account information and events. |
 | `playback_owner`, `playback_history`, `playback_progress`, `report_playback` | The `playback_history` capability provides account-bound access to PikPak's cloud playback events. |
@@ -47,6 +50,12 @@ A request is a JSON object with an `op` string and operation arguments. Success 
 | `transfer_begin`, `transfer_progress` (alias `transfer_status`), `transfer_stop`, `transfer_end` | Register `transfer` and `kind` (`upload` or `download`), pass the key to the transfer, and query or stop it concurrently. End releases the key. Downloads can resume from their partial file. Progress contains `bytes` and `total`, with `stage` on upload. |
 
 The `controlled_upload_progress` capability identifies cores that report progress within each upload part. Upload counters cover the current file. During `Hashing`, `bytes` counts locally hashed bytes. `Preparing upload` resets it to zero. During `Uploading`, it tracks the file offset supplied to the HTTP client, including the active part. A transient part retry restarts at the last confirmed part boundary. `Finalizing on server` begins after OSS acknowledges every part. For `Instant upload`, the server already has the content, so `bytes` is zero and `total` is the file size. The `upload` call returns after server confirmation.
+
+### Cached space analysis
+
+Send `{"op":"drive_space","parent":"","view":"tree","limit":40}` for the root. Use `tree` for direct children with recursive sizes, `largest` for file sizes in the subtree, or `empty_folders` for descendant folders with zero direct children. An existing folder with zero bytes can contain entries. Values use decimal-string byte counts. Rows provide the item and parent IDs for normal directory navigation.
+
+Each response uses one transaction against the current account. `complete` coverage includes the directory subtotal, empty flag, the index's `indexed_at` Unix timestamp, and a `snapshot` token. Pass the token and `next` as `offset` unchanged to fetch another page. If `snapshot_changed` is true, discard the former pages and request offset zero without a token. `partial` coverage provides the last committed subtotal when the older index lacks browsable metadata or a snapshot revision. `unknown` coverage has no subtotal or empty flag. Both return no drill-down rows. Older cores can use the existing folder statistics APIs.
 
 ### Cloud download task details
 
@@ -68,6 +77,10 @@ API 1 clients use the same requests on single-connection and parallel cores. The
 2. Poll `{"op":"transfer_progress","transfer":"T"}` concurrently. Its `value` contains integer `bytes` and `total` (zero for an unknown size). During a download, `bytes` includes the starting prefix plus bytes actually received in the current attempt. Discarded in-flight bytes can make it decrease on stop, retry or fallback.
 3. To pause or cancel, call `{"op":"transfer_stop","transfer":"T"}`. Wait for the download call to return, then release the key with `{"op":"transfer_end","transfer":"T"}`. Resume with a new key, the same file ID and the same staging path. Keep both `.part` and `.part.meta`. Core appends validated ranges in order and promotes the file on completion.
 4. If the CDN ignores bounded ranges, Core tries a single stream from the committed offset. A full HTTP 200 restarts the staging file at zero.
+
+### Download body rate
+
+When the Core advertises `controlled_download_body_rate`, a registered download accepts `{"op":"transfer_body_rate","transfer":"T","bytes_per_second":524288}`. Zero removes the cap. Nonzero rates are 65,536–33,554,432 bytes per second. An upload or an expired transfer key rejects the command. All Range responses for that transfer share one budget. The budget limits application body consumption after HTTP buffering and leaves outstanding requests and the contiguous disk checkpoint intact. The initial rate may be set before starting the download. A stop interrupts both rate waiting and network reads. Old clients continue using the existing API.
 
 ### Cloud playback and resume
 
@@ -139,6 +152,23 @@ Choose `Name`, `Created`, `Recent` (modified time), `ContentModified`, `Kind` or
 A client can display the first page immediately, refresh a stale index with `folder_index_sync`, then read the first page again. Search and folder statistics share that sync. An older on-disk index can continue serving folder statistics while search awaits its first metadata backfill. Pass `"report_unavailable":true` to `folder_index_sync` to receive the specific code `index_unavailable` for a missing stable account ID or server watermark. Omitting it preserves the API v1 `request` code for that operation. Clients can then use their older listing-based search. A temporary network failure leaves the last committed search snapshot available. Handle the usual `auth` code through the client’s sign-in flow.
 
 Use `{"op":"drive_search_clear"}` to clear the current account’s search cache. A subsequent search awaits a fresh baseline. Previously committed folder statistics remain available.
+
+### Combined offline search
+
+`drive_search_filtered` accepts the same sorting, page size and filename options. Supply at least one filter when `query` is blank.
+
+```json
+{"op":"drive_search_filtered","query":"","sort":"Size","descending":true,"limit":100,"filters":{"types":["Video","Image"],"min_bytes":"1048576","max_bytes":"1073741824","time":{"field":"Modified","from":"2026-11-01T00:00:00Z","through":"2026-12-01T00:00:00Z"},"scope":{"parent":"example-folder","recursive":true}}}
+```
+
+- `types` accepts any of `Folder`, `Video`, `Image`, `Audio`, `Text` and `Document`. The last category includes other extensions. `directories_only: true` restricts results to folders.
+- Byte bounds are inclusive unsigned decimal strings. Size filters use committed subtree totals for folders even when `folder_stats` is disabled.
+- Time bounds are inclusive RFC 3339 instants on the entry’s `Created` or `Modified` field. An entry without a valid timestamp for that field does not match the time range.
+- `scope.parent` selects a folder, with `""` for the drive root. The default `recursive: false` selects direct children. A recursive search includes descendants of the folder. Omit `scope` to search the entire drive.
+
+All supplied filters apply before counting and pagination. A page with `count: 0` indicates a complete query with no matches. A `null` value indicates an unavailable complete snapshot or a scope that cannot be reached in it. An existing pre-upgrade snapshot remains readable by `drive_search_cached` and becomes available for filtered search when the new index writer initializes its revision.
+
+Continue with the last row as `after` and the response’s `snapshot` value. Keep the same query, filters and sort. If another snapshot has committed, the response contains its first page, the new token and `snapshot_changed: true`. A client should also restart at page one when it changes any query or sorting options.
 
 ### Playback links
 

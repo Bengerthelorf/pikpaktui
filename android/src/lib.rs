@@ -5,6 +5,7 @@ mod pikpak;
 
 mod folder_scans;
 mod links;
+mod resource_previews;
 use folder_scans::{FolderScans, SCANS};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -59,6 +60,23 @@ fn transfer_request(op: &str, args: &Value) -> Result<Value> {
             NativeTransfer::Download(control) => control.stop(),
             NativeTransfer::Upload(control) => control.cancel(),
         },
+        "transfer_body_rate" => {
+            let rate = args["bytes_per_second"]
+                .as_u64()
+                .context("expected download bytes per second")?;
+            ensure!(
+                rate == 0 || (65_536..=33_554_432).contains(&rate),
+                "download body rate out of range"
+            );
+            let transfer = transfer_control(args)?;
+            ensure!(
+                matches!(&*transfer, NativeTransfer::Download(_)),
+                "body rate needs a download"
+            );
+            if let NativeTransfer::Download(control) = &*transfer {
+                control.set_body_rate(rate);
+            }
+        }
         "transfer_progress" => {
             return Ok(match &*transfer_control(args)? {
                 NativeTransfer::Download(control) => {
@@ -195,7 +213,7 @@ fn dispatch(args: &Value) -> Result<Value> {
                 "upstream": env!("PIKPAKTUI_REVISION"),
                 "version": env!("PIKPAKTUI_VERSION"),
                 "source": env!("PIKPAKTUI_SOURCE"),
-                "capabilities": ["folder_index", "drive_search_cached", "drive_list_cached", "drive_media_index", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
+                "capabilities": ["folder_index", "drive_search_cached", "drive_search_filtered", "drive_list_cached", "drive_media_index", "drive_space", "drive_duplicates", "playback_history", "task_details", "controlled_download_ranges", "controlled_download_body_rate", "controlled_upload_progress", "resource_preview", "archive_preview"],
             }));
         }
         "folder_stats_begin" => {
@@ -239,11 +257,43 @@ fn dispatch(args: &Value) -> Result<Value> {
             check_active_client(&client)?;
             return encode(result);
         }
-        "drive_search_cached" => {
+        "drive_space" => {
+            let query = serde_json::from_value::<pikpak::SpaceQuery>(args.clone())?;
             let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;
-            let query = serde_json::from_value::<pikpak::MobileSearchQuery>(args.clone())
-                .context("invalid cached search query")?;
-            let page = client.mobile_search_cached(&query)?;
+            let page = client.mobile_space(&query)?;
+            check_active_client(&client)?;
+            return encode(page);
+        }
+        "drive_search_cached" | "drive_search_filtered" => {
+            let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;
+            let page = if op == "drive_search_filtered" {
+                let query =
+                    serde_json::from_value::<pikpak::MobileFilteredSearchQuery>(args.clone())
+                        .context("invalid filtered search query")?;
+                client.mobile_search_filtered(&query)?
+            } else {
+                let query = serde_json::from_value::<pikpak::MobileSearchQuery>(args.clone())
+                    .context("invalid cached search query")?;
+                client.mobile_search_cached(&query)?
+            };
+            check_active_client(&client)?;
+            return encode(page);
+        }
+        "drive_duplicate_scan" => {
+            let scan = SCANS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .registered(required(args, "scan")?)?;
+            let limit = serde_json::from_value::<usize>(args["limit"].clone())?;
+            let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;
+            let progress = client.mobile_duplicate_scan(&scan.cancelled, limit)?;
+            check_active_client(&client)?;
+            return encode(progress);
+        }
+        "drive_duplicate_page" => {
+            let query = serde_json::from_value::<pikpak::DuplicateQuery>(args.clone())?;
+            let client = interactive::read(&CLIENT)?.clone().ok_or(SignInRequired)?;
+            let page = client.mobile_duplicate_page(&query)?;
             check_active_client(&client)?;
             return encode(page);
         }
@@ -312,7 +362,8 @@ fn dispatch(args: &Value) -> Result<Value> {
             return Ok(stats_reply(&stats));
         }
         "transfer_status" => return transfer_request("transfer_progress", args),
-        "transfer_begin" | "transfer_stop" | "transfer_progress" | "transfer_end" => {
+        "transfer_begin" | "transfer_stop" | "transfer_body_rate" | "transfer_progress"
+        | "transfer_end" => {
             return transfer_request(op, args);
         }
         "init" => {
@@ -364,7 +415,8 @@ fn dispatch(args: &Value) -> Result<Value> {
     match op {
         "files" | "info" | "text" | "links" | "trash" | "starred" | "account" | "events"
         | "tasks" | "task_detail" | "task_statuses" | "shares" | "share_open" | "share_folder"
-        | "playback_owner" | "playback_history" | "playback_progress" | "report_playback" => {
+        | "resource_preview" | "archive_preview" | "archive_progress" | "playback_owner"
+        | "playback_history" | "playback_progress" | "report_playback" => {
             interactive::with_deadline(Duration::from_secs(24), perform)
         }
         _ => perform(),
@@ -479,6 +531,37 @@ fn call(client: &PikPak, op: &str, args: &Value) -> Result<Value> {
         "empty_trash" => {
             client.empty_trash()?;
             Value::Null
+        }
+        "resource_preview" => {
+            let link = required(args, "url")?;
+            ensure!(
+                link.len() <= 16_384 && link.starts_with("magnet:"),
+                "expected a magnet link"
+            );
+            validate_resource_link(link)?;
+            resource_previews::resource_preview(&client.parse_resource(link)?)?
+        }
+        "archive_preview" => {
+            let file_id = id()?;
+            ensure!(valid_id(file_id), "invalid archive file ID");
+            let directory = args["directory"].as_str().unwrap_or("");
+            resource_previews::check_archive_directory(directory)?;
+            let password = args["password"].as_str().unwrap_or("");
+            ensure!(password.len() <= 1024, "archive password is too long");
+            let gcid = client.archive_gcid(file_id)?;
+            let listing = client.archive_list(file_id, &gcid, directory, password)?;
+            resource_previews::archive_preview(listing, directory)?
+        }
+        "archive_progress" => {
+            let task = required(args, "task")?;
+            ensure!(
+                !task.is_empty() && task.len() <= 512 && !task.chars().any(char::is_control),
+                "invalid archive task ID"
+            );
+            let progress = client.archive_progress(task)?;
+            json!({
+                "progress":progress.progress.min(100), "complete":progress.complete(), "failed":progress.failed(),
+            })
         }
         "offline" => {
             let link = required(args, "url")?;

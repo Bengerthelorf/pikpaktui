@@ -13,11 +13,37 @@ use super::drive_stats::RootListing;
 use super::{EntryKind, FolderStats, FolderStatsError};
 
 #[cfg(pikpak_android_jni)]
+mod duplicates;
+#[cfg(pikpak_android_jni)]
+pub(crate) use duplicates::{DuplicatePage, DuplicateProgress, DuplicateQuery};
+#[cfg(pikpak_android_jni)]
+mod space;
+#[cfg(pikpak_android_jni)]
+use space::mobile_revision;
+#[cfg(pikpak_android_jni)]
+pub(crate) use space::{SpacePage, SpaceQuery};
+
+#[cfg(pikpak_android_jni)]
 mod media;
 #[cfg(pikpak_android_jni)]
 pub(crate) use media::{MediaPageQuery, MediaRequest, MediaResult};
 
 const VERSION: i64 = 3;
+
+// Keep schema version 3 readable by older cores. The triggers also advance
+// the token when an older core subsequently commits a snapshot in this DB.
+#[cfg(pikpak_android_jni)]
+const SEARCH_REVISION_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS mobile_search_revision (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO mobile_search_revision VALUES(1, lower(hex(randomblob(16))));
+    CREATE TRIGGER IF NOT EXISTS mobile_search_checkpoint_insert AFTER INSERT ON checkpoint BEGIN
+        UPDATE mobile_search_revision SET value=lower(hex(randomblob(16))) WHERE singleton=1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS mobile_search_checkpoint_update AFTER UPDATE ON checkpoint BEGIN
+        UPDATE mobile_search_revision SET value=lower(hex(randomblob(16))) WHERE singleton=1;
+    END;";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Checkpoint {
@@ -195,8 +221,9 @@ fn checkpoint(db: &Connection) -> Result<Option<Checkpoint>> {
 // parent chain through the primary key avoids rewriting a subtree on a move.
 const GET: &str = "
     WITH RECURSIVE chain(id) AS (
-        VALUES(?1) UNION ALL
-        SELECT n.parent FROM chain JOIN items n ON n.id=chain.id WHERE n.parent IS NOT NULL
+        VALUES(?1) UNION
+        SELECT n.parent FROM chain JOIN items n ON n.id=chain.id
+        JOIN items parent ON parent.id=n.parent AND parent.folder=1
     )
     SELECT total,latest,children=0 FROM items WHERE id=?1 AND folder=1
     AND EXISTS(SELECT 1 FROM chain WHERE id='')";
@@ -255,6 +282,8 @@ impl IndexStore {
                 )?;
             }
         }
+        #[cfg(pikpak_android_jni)]
+        tx.execute_batch(SEARCH_REVISION_SCHEMA)?;
         #[cfg(pikpak_android_jni)]
         media::install(&tx)?;
         tx.commit()?;
@@ -329,6 +358,33 @@ impl IndexStore {
     }
 
     #[cfg(pikpak_android_jni)]
+    pub(super) fn mobile_filtered_search(
+        &self,
+        query: &super::MobileFilteredSearchQuery,
+    ) -> Result<Option<super::MobileSearchPage>> {
+        let tx = self.0.unchecked_transaction()?;
+        let Some(cp) = presentation_checkpoint(&tx)? else {
+            return Ok(None);
+        };
+        if let Some(scope) = &query.filters.scope
+            && get(&tx, &scope.parent)?.is_none()
+        {
+            return Ok(None);
+        }
+        // A pre-upgrade snapshot still supports the original search. A filtered
+        // cursor needs a revision established by the new index writer.
+        let Some(snapshot) = mobile_revision(&tx)? else {
+            return Ok(None);
+        };
+        Ok(Some(super::mobile_search::filtered_page(
+            &tx,
+            query,
+            cp.checked_at,
+            snapshot,
+        )?))
+    }
+
+    #[cfg(pikpak_android_jni)]
     pub(super) fn clear_search<G>(path: &Path, guard: impl FnOnce() -> Result<G>) -> Result<()> {
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(60))?;
@@ -350,6 +406,8 @@ impl IndexStore {
             }
             _ => unreachable!("has_schema checks supported versions"),
         }
+        #[cfg(pikpak_android_jni)]
+        tx.execute_batch("DROP TABLE IF EXISTS mobile_duplicate_files; DROP TABLE IF EXISTS mobile_duplicate_revision;")?;
         tx.execute("UPDATE checkpoint SET full_at=0", [])?;
         let _account = guard()?;
         tx.commit()?;

@@ -62,7 +62,7 @@ def smoke(library, work):
     gcid = hashlib.sha1(hashlib.sha1(upload.read_bytes()).digest()).hexdigest().upper()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "drive_list_cached", "drive_media_index", "playback_history", "task_details", "controlled_download_ranges", "controlled_upload_progress"],
+    metadata = dict(api=1, upstream=head, version=version, capabilities=["folder_index", "drive_search_cached", "drive_search_filtered", "drive_list_cached", "drive_media_index", "drive_space", "drive_duplicates", "playback_history", "task_details", "controlled_download_ranges", "controlled_download_body_rate", "controlled_upload_progress", "resource_preview", "archive_preview"],
                     source="github-actions" if "GITHUB_SHA" in os.environ else "local-worktree")
 
     # Each pair specifies a request and the v1 response fields it must preserve.
@@ -71,8 +71,11 @@ def smoke(library, work):
         (dict(op="core_info"), {"value": metadata}),
         (dict(op="files"), {"code": "auth"}),
         (dict(op="drive_list_cached", parent=""), {"code": "auth"}),
+        (dict(op="drive_space", parent="", view="tree", limit=25), {"code": "auth"}),
         (dict(op="playback_owner"), {"code": "auth"}),
         (dict(op="drive_search_cached", query="x"), {"code": "auth"}),
+        (dict(op="drive_search_filtered", query="", filters={"directories_only": True}), {"code": "auth"}),
+        (dict(op="drive_duplicate_page", snapshot="no-account", limit=1), {"code": "auth"}),
         (dict(op="init", path=str(work / "missing.json")), {"value": False}),
         (dict(op="init", path=str(session)), {"value": True}),
         (dict(op="playback_owner"), {"code": "owner_unavailable"}),

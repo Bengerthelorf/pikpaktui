@@ -100,6 +100,9 @@ pub(crate) enum UnsupportedIndex {
     MissingAccountId,
     #[error("drive listing does not provide a valid server sync_time")]
     MissingWatermark,
+    #[cfg(pikpak_android_jni)]
+    #[error("duplicate scan requires a complete drive index")]
+    MissingBaseline,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -189,6 +192,50 @@ impl Drop for Leader<'_> {
 
 impl PikPak {
     #[cfg(pikpak_android_jni)]
+    pub(crate) fn mobile_duplicate_scan(
+        &self,
+        cancelled: &AtomicBool,
+        limit: usize,
+    ) -> Result<super::index_store::DuplicateProgress> {
+        let generation = self.listing_generation();
+        let account = self.index_account()?;
+        let path = self.index_path(&account)?;
+        ensure!(path.try_exists()?, UnsupportedIndex::MissingBaseline);
+        let guard = || {
+            let lock = self.lock_session_file()?;
+            ensure!(
+                generation.strong_count() > 0 && self.index_account()? == account,
+                FolderStatsError::Cancelled
+            );
+            Ok(lock)
+        };
+        let result = IndexStore::open(&path)?.duplicate_scan(
+            cancelled,
+            limit,
+            |id| super::interactive::with_deadline(Duration::from_secs(24), || self.file_info(id)),
+            guard,
+        )?;
+        let _session = guard()?;
+        Ok(result)
+    }
+
+    #[cfg(pikpak_android_jni)]
+    pub(crate) fn mobile_duplicate_page(
+        &self,
+        query: &super::index_store::DuplicateQuery,
+    ) -> Result<super::index_store::DuplicatePage> {
+        let generation = self.listing_generation();
+        let account = self.index_account()?;
+        let path = self.index_path(&account)?;
+        ensure!(path.try_exists()?, UnsupportedIndex::MissingBaseline);
+        let result = IndexStore::open_readonly(&path)?.duplicate_page(query)?;
+        ensure!(
+            generation.strong_count() > 0 && self.index_account()? == account,
+            FolderStatsError::Cancelled
+        );
+        Ok(result)
+    }
+    #[cfg(pikpak_android_jni)]
     pub(crate) fn mobile_list_cached(
         &self,
         parent: &str,
@@ -244,11 +291,39 @@ impl PikPak {
         query: &super::MobileSearchQuery,
     ) -> Result<Option<super::MobileSearchPage>> {
         query.validate()?;
+        self.read_index_snapshot(|store| store.mobile_search(query))
+    }
+
+    #[cfg(pikpak_android_jni)]
+    pub fn mobile_search_filtered(
+        &self,
+        query: &super::MobileFilteredSearchQuery,
+    ) -> Result<Option<super::MobileSearchPage>> {
+        query.validate()?;
+        self.read_index_snapshot(|store| store.mobile_filtered_search(query))
+    }
+
+    #[cfg(pikpak_android_jni)]
+    pub(crate) fn mobile_space(
+        &self,
+        query: &super::SpaceQuery,
+    ) -> Result<super::index_store::SpacePage> {
+        query.validate()?;
+        Ok(self
+            .read_index_snapshot(|store| store.mobile_space(query).map(Some))?
+            .unwrap_or_else(super::index_store::SpacePage::unknown))
+    }
+
+    #[cfg(pikpak_android_jni)]
+    fn read_index_snapshot<T>(
+        &self,
+        read: impl FnOnce(&IndexStore) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         let generation = self.listing_generation();
         let account = self.index_account()?;
         let path = self.index_path(&account)?;
         let results = if path.try_exists()? {
-            IndexStore::open_readonly(&path)?.mobile_search(query)?
+            read(&IndexStore::open_readonly(&path)?)?
         } else {
             None
         };

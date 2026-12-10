@@ -5,12 +5,16 @@ use crate::pikpak::{NETWORK_IDLE_TIMEOUT, http_builder};
 use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{StreamExt, future, stream};
 use reqwest::{Client, Response, StatusCode, header};
-use std::{fs, io::Write, path::Path, sync::atomic::Ordering};
+use std::{fs, io::Write, path::Path, sync::atomic::Ordering, time::Duration};
+use tokio::{sync::Mutex, time};
+
+const BODY_SLICE: usize = 32 * 1024;
 
 pub(super) struct DownloadTransport<'a> {
     http: Client,
     control: &'a DownloadControl,
     total: u64,
+    budget: Mutex<()>,
 }
 
 impl<'a> DownloadTransport<'a> {
@@ -20,6 +24,7 @@ impl<'a> DownloadTransport<'a> {
             http,
             control,
             total,
+            budget: Mutex::new(()),
         })
     }
 
@@ -72,6 +77,28 @@ impl<'a> DownloadTransport<'a> {
         }
     }
 
+    // Charge all parallel ranges to one per-task budget. The allowance applies
+    // to body bytes accepted by the transport, after kernel/HTTP buffering.
+    async fn permit(&self, bytes: usize) {
+        if *self.control.body_rate.borrow() == 0 {
+            return;
+        }
+        let mut rate = self.control.body_rate.subscribe();
+        let _guard = self.budget.lock().await;
+        loop {
+            let rate_value = *rate.borrow_and_update();
+            if rate_value == 0 {
+                return;
+            }
+            let wait = time::sleep(Duration::from_secs_f64(bytes as f64 / rate_value as f64));
+            if let future::Either::Left(_) =
+                future::select(Box::pin(wait), Box::pin(rate.changed())).await
+            {
+                return;
+            }
+        }
+    }
+
     async fn download_bounded_range(
         &self,
         url: &str,
@@ -108,10 +135,14 @@ impl<'a> DownloadTransport<'a> {
                 chunk.len() <= expected - bytes.len(),
                 "oversized download range"
             );
-            bytes.extend_from_slice(&chunk);
-            self.control
-                .bytes
-                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            for segment in chunk.chunks(BODY_SLICE) {
+                self.permit(segment.len()).await;
+                self.control.check()?;
+                bytes.extend_from_slice(segment);
+                self.control
+                    .bytes
+                    .fetch_add(segment.len() as u64, Ordering::Relaxed);
+            }
         }
         ensure!(
             bytes.len() == expected,
@@ -190,15 +221,19 @@ impl<'a> DownloadTransport<'a> {
                 expected.is_none_or(|limit| next <= limit),
                 "oversized download body"
             );
-            if !chunk.is_empty() && Some(next) == expected {
-                let (last, rest) = chunk.split_last().unwrap();
-                file.write_all(rest)?;
-                last_byte = Some(*last);
-            } else {
-                file.write_all(&chunk)?;
+            for segment in chunk.chunks(BODY_SLICE) {
+                self.permit(segment.len()).await;
+                self.control.check()?;
+                written += segment.len() as u64;
+                if Some(written) == expected {
+                    let (last, rest) = segment.split_last().unwrap();
+                    file.write_all(rest)?;
+                    last_byte = Some(*last);
+                } else {
+                    file.write_all(segment)?;
+                }
+                self.control.bytes.store(written, Ordering::Relaxed);
             }
-            written = next;
-            self.control.bytes.store(written, Ordering::Relaxed);
         }
         ensure!(
             expected.is_none_or(|limit| written == limit),

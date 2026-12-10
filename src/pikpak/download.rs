@@ -19,6 +19,7 @@ const DEFAULT_DOWNLOAD_CHUNK_SIZE: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct DownloadControl {
     stop: tokio::sync::watch::Sender<bool>,
+    body_rate: tokio::sync::watch::Sender<u64>,
     bytes: AtomicU64,
     total: AtomicU64,
 }
@@ -35,6 +36,15 @@ impl DownloadControl {
             self.bytes.load(Ordering::Relaxed),
             self.total.load(Ordering::Relaxed),
         )
+    }
+
+    #[cfg(pikpak_android_jni)]
+    pub(crate) fn set_body_rate(&self, bytes_per_second: u64) {
+        self.body_rate.send_if_modified(|previous| {
+            let changed = *previous != bytes_per_second;
+            *previous = bytes_per_second;
+            changed
+        });
     }
 
     fn check(&self) -> Result<()> {
