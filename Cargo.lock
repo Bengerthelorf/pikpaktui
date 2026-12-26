@@ -2082,6 +2082,7 @@ version = "0.0.71"
 dependencies = [
  "anyhow",
  "base64",
+ "console",
  "crossterm",
  "dirs",
  "futures-util",
@@ -2102,6 +2103,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

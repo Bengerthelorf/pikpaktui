@@ -92,24 +92,7 @@ fn load_share_path(
 }
 
 pub(crate) fn terminal_safe_text(text: &str) -> String {
-    text.chars()
-        .map(|ch| {
-            if ch.is_control()
-                || matches!(
-                    ch,
-                    '\u{061c}'
-                        | '\u{200e}'
-                        | '\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-            {
-                '\u{fffd}'
-            } else {
-                ch
-            }
-        })
-        .collect()
+    crate::display::one_line(text).into_owned()
 }
 
 fn run_browse(args: &[String]) -> Result<()> {
@@ -186,7 +169,7 @@ fn run_browse(args: &[String]) -> Result<()> {
     };
 
     let client = super::cli_client()?;
-    let spinner = super::Spinner::new("Fetching share...");
+    let spinner = (!json).then(|| super::Spinner::new("Fetching share..."));
     let info = client.share_info(share_id, pass_code)?;
     location.breadcrumbs(&client, &info.pass_code_token)?;
 
@@ -242,7 +225,7 @@ fn run_browse(args: &[String]) -> Result<()> {
     for e in &entries {
         let name = terminal_safe_text(&e.name);
         if e.is_folder() {
-            println!("  \x1b[1;34m{}/\x1b[0m", name);
+            styledln!("  \x1b[1;34m{}/\x1b[0m", name);
         } else {
             let size = e
                 .size
@@ -250,7 +233,7 @@ fn run_browse(args: &[String]) -> Result<()> {
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(super::format_size)
                 .unwrap_or_default();
-            println!("  {}  \x1b[2m{}\x1b[0m", name, size);
+            styledln!("  {}  \x1b[2m{}\x1b[0m", name, size);
         }
     }
     Ok(())
@@ -459,7 +442,7 @@ fn run_list(args: &[String]) -> Result<()> {
 
     let client = super::cli_client()?;
 
-    let spinner = super::Spinner::new("Fetching shares...");
+    let spinner = (!json).then(|| super::Spinner::new("Fetching shares..."));
     let shares = client.list_shares()?;
     drop(spinner);
 
@@ -556,21 +539,34 @@ fn run_list(args: &[String]) -> Result<()> {
     let w_saves = rows.iter().map(|r| r.saves.len()).max().unwrap_or(5).max(5);
     let w_date = rows.iter().map(|r| r.date.len()).max().unwrap_or(7).max(7);
 
-    let term_width = crossterm::terminal::size()
-        .map(|(w, _)| w as usize)
-        .unwrap_or(120);
+    let term_width = super::output::table_width();
     let fixed = w_type + 2 + w_expiry + 2 + w_files + 2 + w_views + 2 + w_saves + 2 + w_date + 12;
+    if super::output::stdout_terminal() && term_width < fixed + 12 {
+        for r in &rows {
+            let title =
+                crate::display::fit_name(&r.title, term_width.saturating_sub(r.type_str.len() + 2));
+            styledln!("\x1b[{}m{}\x1b[0m  {title}", r.type_color, r.type_str);
+            styledln!("  \x1b[2m{}  {}\x1b[0m", r.expiry, r.date);
+            println!("  Files {}  Views {}  Saves {}", r.files, r.views, r.saves);
+            println!("  {}", r.url);
+        }
+        return Ok(());
+    }
     let w_title = w_title.min(term_width.saturating_sub(fixed).max(12));
 
-    println!(
+    styledln!(
         "\x1b[2mTYPE     {:<w_title$}  {:<w_expiry$}  {:>w_files$}  {:>w_views$}  {:>w_saves$}  CREATED\x1b[0m",
-        "TITLE", "EXPIRY", "FILES", "VIEWS", "SAVES",
+        "TITLE",
+        "EXPIRY",
+        "FILES",
+        "VIEWS",
+        "SAVES",
     );
 
     for r in &rows {
-        let title = super::truncate(&r.title, w_title);
-        println!(
-            "\x1b[{tc}m{t:<w_type$}\x1b[0m  {:<w_title$}  {:<w_expiry$}  {:>w_files$}  {:>w_views$}  {:>w_saves$}  {}",
+        let title = super::output::cell(&r.title, w_title);
+        styledln!(
+            "\x1b[{tc}m{t:<w_type$}\x1b[0m  {}  {:<w_expiry$}  {:>w_files$}  {:>w_views$}  {:>w_saves$}  {}",
             title,
             r.expiry,
             r.files,
@@ -580,7 +576,7 @@ fn run_list(args: &[String]) -> Result<()> {
             tc = r.type_color,
             t = r.type_str,
         );
-        println!("         \x1b[2m{}\x1b[0m", r.url);
+        styledln!("         \x1b[2m{}\x1b[0m", r.url);
     }
 
     Ok(())

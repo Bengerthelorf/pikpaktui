@@ -1,3 +1,11 @@
+// Route only styled human output here. JSON, completion scripts and
+// file contents must pass through untouched.
+macro_rules! styledln {
+    ($($args:tt)*) => {
+        println!("{}", crate::cmd::output::styled(&format!($($args)*)))
+    }
+}
+
 pub mod archive;
 pub mod cat;
 pub mod complete_path;
@@ -15,6 +23,7 @@ pub mod ls;
 pub mod mkdir;
 pub mod mv;
 pub mod offline;
+pub mod output;
 pub mod play;
 pub mod quota;
 pub mod rename;
@@ -72,13 +81,15 @@ pub fn wants_help(args: &[String]) -> bool {
 
 /// Print per-command help. Returns `Ok(())` so it can be used as an early return.
 pub fn print_command_help(cmd: &str) -> Result<()> {
-    let (usage, desc, body) = command_help_text(cmd);
-    println!("{B}pikpaktui {G}{cmd}{R} {D}─{R} {desc}");
-    println!();
-    println!("{B}USAGE:{R}  {G}pikpaktui{R} {usage}");
-    println!();
-    print!("{body}");
-    Ok(())
+    if !COMMAND_GROUPS
+        .iter()
+        .any(|(_, commands)| commands.contains(&cmd))
+    {
+        return Err(anyhow!(
+            "unknown command: {cmd}\nRun `pikpaktui --help` for usage."
+        ));
+    }
+    help::command(cmd)
 }
 
 /// Returns (usage_line, short_description, detailed_body) for a command.
@@ -122,14 +133,15 @@ pub fn command_help_text(cmd: &str) -> (&'static str, &'static str, String) {
             "List files and folders",
             format!(
                 "{B}OPTIONS:{R}\n\
+                 {opt}  -1, --one-per-line {d}One name per line (pipe default, excludes -l, -J and --tree){R}\n\
                  {opt}  -l, --long       {d}Long format (id, size, date, name){R}\n\
                  {opt}  -J, --json       {d}Output as JSON{R}\n\
                  {opt}  -s, --sort=FIELD {d}Sort by name, size, created, modified, content-modified, type, extension or none{R}\n\
                  {opt}  --folder-stats   {d}Use recursive sizes and content times (-l or JSON). Implied by content-modified{R}\n\
                  {opt}  --no-folder-stats {d}Override cli_folder_stats for this call. Conflicts with content-modified{R}\n\
                  {opt}  -r, --reverse    {d}Reverse sort order{R}\n\
-                 {opt}  --tree           {d}Tree view{R}\n\
-                 {opt}  --depth=N        {d}Max tree depth{R}\n\
+                 {opt}  --tree           {d}Tree view (incompatible with JSON){R}\n\
+                 {opt}  --depth=N        {d}Max tree depth (positive integer){R}\n\
                  \n{B}EXAMPLES:{R}\n\
                  {ex}  pikpaktui ls{R}\n\
                  {ex}  pikpaktui ls -l --folder-stats --sort=size /Movies{R}\n\
@@ -218,12 +230,12 @@ pub fn command_help_text(cmd: &str) -> (&'static str, &'static str, String) {
             "archive list <cloud-file> [--at <member-directory>] [--password-stdin] [-J]\narchive extract <cloud-file> (--all | --member <path>...) [--at <member-directory>] [--password-stdin] [-J]\narchive progress <task-id> [-J]\n\nUse paths from archive list. Repeat --member for each selection. Extraction uses PikPak’s default cloud destination.".into(),
         ),
         "download" => (
-            "download [options] <path> [output]",
+            "download [options] [--] <path> [output]",
             "Download files or folders",
             format!(
                 "{B}OPTIONS:{R}\n\
                  {opt}  -o, --output <file> {d}Output file name{R}\n\
-                 {opt}  -t <local_dir>      {d}Batch: download multiple paths into dir{R}\n\
+                 {opt}  -t <local_dir>      {d}Download multiple paths into a directory{R}\n\
                  {opt}  -j, --jobs <n>      {d}Concurrent downloads (default: 1){R}\n\
                  {opt}  -J, --json          {d}Print per-file results and verification status{R}\n\
                  {opt}  --verify            {d}Verify downloaded bytes against the file GCID{R}\n\
@@ -237,11 +249,11 @@ pub fn command_help_text(cmd: &str) -> (&'static str, &'static str, String) {
             ),
         ),
         "upload" => (
-            "upload [options] <local_path>",
+            "upload [options] [--] <local_path> [remote_dir]",
             "Upload files to PikPak",
             format!(
                 "{B}OPTIONS:{R}\n\
-                 {opt}  -t <remote_dir>  {d}Batch: upload multiple files into dir{R}\n\
+                 {opt}  -t <remote_dir>  {d}Upload multiple files into a directory{R}\n\
                  {opt}  -n, --dry-run    {d}Preview without uploading{R}\n\
                  \n{B}EXAMPLES:{R}\n\
                  {ex}  pikpaktui upload file.txt{R}\n\
@@ -745,50 +757,62 @@ pub fn run_transfer(
     Ok(())
 }
 
-/// eza-style grid output (column-major) for a list of entries.
-pub fn print_entries_short(entries: &[pikpak::Entry], nerd_font: bool) {
+/// Measure each column independently so a long name doesn't force every
+/// other column to reserve the same space.
+fn grid(widths: &[usize], width: usize) -> (usize, Vec<usize>) {
+    for count in (2..=widths.len().min(6)).rev() {
+        let rows = widths.len().div_ceil(count);
+        let columns: Vec<_> = widths
+            .chunks(rows)
+            .map(|column| column.iter().copied().max().unwrap_or(0))
+            .collect();
+        if columns.iter().sum::<usize>() + 2 * (columns.len() - 1) <= width {
+            return (rows, columns);
+        }
+    }
+    (widths.len(), vec![width])
+}
+
+pub fn print_entries_short(entries: &[pikpak::Entry], nerd_font: bool, one: bool) -> Result<()> {
+    use crate::display::{fit_name, one_line};
     use crate::theme;
     use unicode_width::UnicodeWidthStr;
 
-    let term_width = crossterm::terminal::size()
-        .map(|(w, _)| w as usize)
-        .unwrap_or(80);
+    let mut out = String::new();
+    if one || !output::stdout_terminal() {
+        for e in entries {
+            out.push_str(&one_line(&e.name));
+            out.push('\n');
+        }
+        return Ok(output::write_stdout(out.as_bytes())?);
+    }
 
-    let display_widths: Vec<usize> = entries
+    let width = output::columns();
+    let items: Vec<_> = entries
         .iter()
-        .map(|e| {
-            let cat = theme::categorize(e);
+        .map(|entry| {
+            let cat = theme::categorize(entry);
             let icon = theme::cli_icon(cat, nerd_font);
-            UnicodeWidthStr::width(icon) + UnicodeWidthStr::width(e.name.as_str())
+            let name = fit_name(&entry.name, width.saturating_sub(icon.width()));
+            (cat, format!("{icon}{name}"))
         })
         .collect();
-
-    let max_width = display_widths.iter().copied().max().unwrap_or(1);
-    let col_width = max_width + 2;
-    let num_cols = (term_width / col_width).max(1);
-    let num_rows = entries.len().div_ceil(num_cols);
-
-    for row in 0..num_rows {
-        for col in 0..num_cols {
-            let idx = col * num_rows + row;
-            if idx >= entries.len() {
+    let widths: Vec<_> = items.iter().map(|(_, name)| name.width()).collect();
+    let (rows, columns) = grid(&widths, width);
+    for row in 0..rows {
+        for (col, &cells) in columns.iter().enumerate() {
+            let idx = col * rows + row;
+            let Some((cat, name)) = items.get(idx) else {
                 break;
-            }
-            let e = &entries[idx];
-            let cat = theme::categorize(e);
-            let icon = theme::cli_icon(cat, nerd_font);
-            let display = format!("{}{}", icon, e.name);
-            let colored = theme::cli_colored(&display, cat);
-            let is_last_col = col + 1 == num_cols || (col + 1) * num_rows + row >= entries.len();
-            if is_last_col {
-                print!("{}", colored);
-            } else {
-                let padding = col_width.saturating_sub(display_widths[idx]);
-                print!("{}{}", colored, " ".repeat(padding));
+            };
+            out.push_str(&theme::cli_colored(name, *cat));
+            if idx + rows < entries.len() {
+                out.push_str(&" ".repeat(cells + 2 - widths[idx]));
             }
         }
-        println!();
+        out.push('\n');
     }
+    Ok(output::write_stdout(out.as_bytes())?)
 }
 
 /// Returns the colored `id  size  date  ` prefix used in long-format output.
@@ -804,124 +828,77 @@ pub fn long_entry_prefix(e: &pikpak::Entry) -> String {
 fn long_prefix(e: &pikpak::Entry, size: Option<u64>, stamp: &str) -> String {
     let size_str = format!("{:>9}", size.map_or_else(|| "-".into(), format_size));
     let date = format_date(stamp);
-    let colored_id = format!("\x1b[2m{}\x1b[0m", e.id);
+    let id = crate::display::one_line(&e.id);
+    if !output::stdout_color() {
+        return format!("{id}  {size_str}  {date:16}  ");
+    }
+    let colored_id = format!("\x1b[2m{id}\x1b[0m");
     let colored_size = format!("\x1b[1;32m{}\x1b[0m", size_str);
     let colored_date = format!("\x1b[34m{:16}\x1b[0m", date);
     format!("{}  {}  {}  ", colored_id, colored_size, colored_date)
 }
 
 /// eza-style long format output: id, size, date, icon+name.
-pub fn print_entries_long(entries: &[pikpak::Entry], nerd_font: bool) {
-    print_entries_with_prefix(entries, nerd_font, long_entry_prefix);
+pub fn print_entries_long(entries: &[pikpak::Entry], nerd_font: bool) -> Result<()> {
+    print_entries_with_prefix(entries, nerd_font, long_entry_prefix)
 }
 
 fn print_entries_with_prefix(
     entries: &[pikpak::Entry],
     nerd_font: bool,
     prefix: impl Fn(&pikpak::Entry) -> String,
-) {
-    use crate::theme;
+) -> Result<()> {
+    use crate::{
+        display::{fit_name, one_line},
+        theme,
+    };
+    use unicode_width::UnicodeWidthStr;
 
+    let tty = output::stdout_terminal();
+    let width = tty.then(output::columns);
+    let mut out = String::new();
     for e in entries {
         let cat = theme::categorize(e);
-        let icon = theme::cli_icon(cat, nerd_font);
-        let name_display = format!("{}{}", icon, e.name);
-        let colored_name = theme::cli_colored(&name_display, cat);
-        println!("{}{}", prefix(e), colored_name);
+        let icon = theme::cli_icon(cat, nerd_font && tty);
+        let meta = prefix(e);
+        let name = if let Some(width) = width {
+            let left = width.saturating_sub(console::measure_text_width(&meta) + icon.width());
+            if left < 16 {
+                out.push_str(meta.trim_end());
+                out.push_str("\n  ");
+                fit_name(&e.name, width.saturating_sub(2 + icon.width()))
+            } else {
+                out.push_str(&meta);
+                fit_name(&e.name, left)
+            }
+        } else {
+            out.push_str(&meta);
+            one_line(&e.name).into_owned()
+        };
+        out.push_str(&theme::cli_colored(&format!("{icon}{name}"), cat));
+        out.push('\n');
     }
+    Ok(output::write_stdout(out.as_bytes())?)
 }
 
-pub fn print_entries_json(entries: &[pikpak::Entry]) {
-    let json = serde_json::to_string_pretty(entries).unwrap_or_else(|_| "[]".into());
-    println!("{}", json);
+pub fn print_entries_json(entries: &[impl serde::Serialize]) -> Result<()> {
+    let mut json = serde_json::to_vec_pretty(entries)?;
+    json.push(b'\n');
+    Ok(output::write_stdout(&json)?)
 }
 
 pub fn format_date(iso: &str) -> String {
-    if iso.len() >= 16 {
-        let s = iso.replace('T', " ");
-        s[..16].to_string()
-    } else if iso.is_empty() {
-        "-".to_string()
-    } else {
-        iso.to_string()
+    if iso.is_empty() {
+        return "-".to_string();
     }
+    let stamp = crate::display::one_line(iso);
+    stamp
+        .get(..16)
+        .map_or_else(|| stamp.to_string(), |date| date.replace('T', " "))
 }
 
-/// A simple CLI loading spinner on stderr.
-pub struct Spinner {
-    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Spinner {
-    pub fn new(msg: &str) -> Self {
-        use std::io::Write;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        // Only show spinner if stderr is a terminal
-        if !std::io::stderr().is_terminal() {
-            return Self {
-                running: Arc::new(AtomicBool::new(false)),
-                handle: None,
-            };
-        }
-
-        let running = Arc::new(AtomicBool::new(true));
-        let r = running.clone();
-        let msg = msg.to_string();
-        let handle = std::thread::spawn(move || {
-            let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-            let mut i = 0;
-            while r.load(Ordering::Relaxed) {
-                eprint!("\r\x1b[36m{}\x1b[0m {}", frames[i % frames.len()], msg);
-                let _ = std::io::stderr().flush();
-                i += 1;
-                std::thread::sleep(std::time::Duration::from_millis(80));
-            }
-            let clear_len = msg.len() + 4;
-            eprint!("\r{}\r", " ".repeat(clear_len));
-            let _ = std::io::stderr().flush();
-        });
-        Self {
-            running,
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Drop for Spinner {
-    fn drop(&mut self) {
-        self.running
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-use std::io::IsTerminal;
-
-/// Unicode-aware string truncation with ellipsis.
-pub fn truncate(s: &str, max: usize) -> String {
-    use unicode_width::UnicodeWidthStr;
-    if UnicodeWidthStr::width(s) <= max {
-        s.to_string()
-    } else {
-        let mut w = 0;
-        let mut out = String::new();
-        for ch in s.chars() {
-            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if w + cw + 1 > max {
-                break;
-            }
-            out.push(ch);
-            w += cw;
-        }
-        out.push('…');
-        out
-    }
-}
+mod progress;
+use progress::LiveLine as Spinner;
 
 pub fn format_size(bytes: u64) -> String {
     const KB: u64 = 1024;
@@ -939,5 +916,18 @@ pub fn format_size(bytes: u64) -> String {
         format!("{:.1} KB", bytes as f64 / KB as f64)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::grid;
+
+    #[test]
+    fn listings_share_spare_width_between_real_columns() {
+        assert_eq!(grid(&[24, 10, 2, 3], 29), (2, vec![24, 3]));
+        assert_eq!(grid(&[24, 10, 2, 3], 28), (4, vec![28]));
+        assert!(grid(&[2; 48], 400).1.len() <= 6);
+        assert_eq!(grid(&[], 60).0, 0);
     }
 }

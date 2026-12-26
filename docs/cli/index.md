@@ -7,6 +7,12 @@ order: 1
 
 pikpaktui provides CLI subcommands for scripting and automation. Cloud operations require a valid session; use `pikpaktui login` or the TUI to log in. `hash` works entirely offline. Help, completions, and self-update do not require a PikPak session.
 
+Use `pikpaktui -h` for a short command list or `pikpaktui --help` for descriptions.
+`pikpaktui help ls` and `pikpaktui ls --help` show the same examples offline.
+Redirecting a listing removes colors and icons. Set `NO_COLOR=1` to suppress
+colors in the terminal. Use `ls -1` for one name per line and `ls -J` to preserve
+control characters in names.
+
 ## Command Groups
 
 ### File Management

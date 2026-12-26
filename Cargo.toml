@@ -25,6 +25,7 @@ include = [
 anyhow = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+console = "0.16"
 crossterm = "0.29"
 ratatui = "0.30.0"
 dirs = "6"
@@ -40,6 +41,7 @@ sha2 = "0.10"
 md-5 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
+unicode-segmentation = "1.12"
 unicode-width = "0.2"
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "plist-load"] }
 image = "0.25"

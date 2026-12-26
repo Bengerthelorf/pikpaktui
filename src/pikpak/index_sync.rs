@@ -1172,11 +1172,11 @@ mod tests {
     fn wait_for_follower(client: &PikPak) {
         let path = client.index_path("user").unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !FLIGHTS
+        while FLIGHTS
             .lock()
             .unwrap()
             .get(&path)
-            .is_some_and(|f| Arc::strong_count(f) >= 3)
+            .is_none_or(|f| Arc::strong_count(f) < 3)
         {
             assert!(
                 std::time::Instant::now() < deadline,

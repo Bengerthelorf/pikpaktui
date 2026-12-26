@@ -95,7 +95,7 @@ impl PikPak {
         self.upload_file_controlled(parent_id, local_path, None)
     }
 
-    fn upload_file_controlled(
+    pub(crate) fn upload_file_controlled(
         &self,
         parent_id: Option<&str>,
         local_path: &Path,

@@ -41,8 +41,8 @@ show_help_bar = true        # 底部快捷键提示栏
 quota_bar_style = "bar"     # "bar"（可视化进度条）| "percent"（百分比数字）
 
 # 文件浏览
-columns = "auto"           # "auto" 或正整数（4、5、6……）
-column_min_width = 28       # 最小栏宽，单位为终端字符格，至少 16
+columns = "auto"           # "auto"（最多三栏）或固定栏数（正整数）
+column_min_width = 28       # 每栏最小字符格数，固定模式下限 16，自动模式下限 40
 inline_thumbnails = true   # 文件名前的小缩略图；v 开关
 inline_thumbnail_size = "tiny"  # "tiny" | "small" | "medium" | "large"；[ / ] 调整
 thumbnail_placeholders = true  # 等待或不可用时保留灰色图片占位卡

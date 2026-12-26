@@ -793,3 +793,173 @@ fn outgoing_share_cart_options_and_update_selection_follow_keyboard_input() {
         matches!(&app.input,InputMode::ShareEdit{field:share_views::ShareField::Save{destination:Some(path),..},..} if path=="/X")
     );
 }
+
+#[test]
+fn local_find_cycles_unicode_hits_and_restores_the_original_item_after_a_resort() {
+    let mut app = app();
+    app.input = InputMode::Normal;
+    app.entries = vec![
+        entry("A夏.MOV"),
+        entry("start"),
+        entry("B夏.mov"),
+        entry("end"),
+    ];
+    app.selected = 1;
+    app.scroll_offset.set(1);
+    app.handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL)
+        .unwrap();
+    for code in "夏.m".chars().map(KeyCode::Char) {
+        app.handle_key(code, KeyModifiers::NONE).unwrap();
+    }
+    assert_eq!(app.selected, 2);
+    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.selected, 0);
+    app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT)
+        .unwrap();
+    assert_eq!(app.selected, 2);
+    app.config.sort_reverse = true;
+    app.resort_entries();
+    assert_eq!(app.current_entry().unwrap().id, "B夏.mov");
+    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.current_entry().unwrap().id, "A夏.MOV");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.current_entry().unwrap().id, "start");
+    assert_eq!(app.scroll_offset.get(), 1);
+    assert!(matches!(app.input, InputMode::Normal));
+    assert!(app.preview_request.is_none() && app.modal_request.is_none());
+}
+
+#[test]
+fn clearing_find_forgets_the_previous_matches_even_when_the_first_row_matched() {
+    let mut app = app();
+    app.input = InputMode::Normal;
+    app.entries = vec![entry("a1"), entry("a2"), entry("b1")];
+    app.handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL)
+        .unwrap();
+    for (key, modifiers) in [
+        (KeyCode::Char('u'), KeyModifiers::CONTROL),
+        (KeyCode::Backspace, KeyModifiers::NONE),
+    ] {
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE)
+            .unwrap();
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.selected, 1);
+        app.handle_key(key, modifiers).unwrap();
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.selected, 0);
+    }
+}
+
+#[test]
+fn plain_home_and_end_edit_the_query_without_moving_the_file_cursor() {
+    let mut app = app();
+    app.input = InputMode::Normal;
+    app.entries = vec![entry("one"), entry("a夏e"), entry("two")];
+    app.handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL)
+        .unwrap();
+    for code in [
+        KeyCode::Char('夏'),
+        KeyCode::Home,
+        KeyCode::Char('a'),
+        KeyCode::End,
+        KeyCode::Char('e'),
+    ] {
+        app.handle_key(code, KeyModifiers::NONE).unwrap();
+    }
+    assert!(matches!(&app.input, InputMode::Find(f) if f.query == "a夏e"));
+    assert_eq!(app.selected, 1);
+}
+
+#[test]
+fn local_find_treats_shortcuts_as_text_and_does_not_accept_a_miss() {
+    let mut app = app();
+    app.input = InputMode::Normal;
+    app.entries = vec![entry("first"), entry("d-0+q")];
+    app.handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL)
+        .unwrap();
+    for key in "d-0+qx".chars() {
+        assert!(
+            !app.handle_key(KeyCode::Char(key), KeyModifiers::NONE)
+                .unwrap()
+        );
+    }
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(matches!(&app.input, InputMode::Find(f) if f.counter(app.selected) == "No match"));
+    app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(app.selected, 0);
+    app.handle_key(KeyCode::Char('q'), KeyModifiers::NONE)
+        .unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.selected, 1);
+    assert!(matches!(app.input, InputMode::Normal));
+    app.handle_key(KeyCode::Char('f'), KeyModifiers::NONE)
+        .unwrap();
+    assert!(matches!(app.input, InputMode::Mkdir { .. }));
+}
+
+#[test]
+fn single_column_preview_and_enter_open_cached_text_without_an_extra_request() {
+    let mut app = app();
+    app.config.show_preview = true;
+    app.input = InputMode::Normal;
+    app.entries = vec![entry("notes.txt")];
+    app.preview_target_id = Some("notes.txt".into());
+    app.preview_state = PreviewState::FileTextPreview {
+        name: "notes.txt".into(),
+        lines: vec!["Hello!".into()],
+        size: 6,
+        truncated: false,
+    };
+    for code in [KeyCode::Char('p'), KeyCode::Enter] {
+        app.handle_key(code, KeyModifiers::NONE).unwrap();
+        assert!(
+            matches!(&app.input, InputMode::TextPreviewView { name, lines, .. } if name=="notes.txt" && lines.len()==1)
+        );
+        assert!(app.preview_request.is_none() && app.modal_request.is_none());
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    }
+}
+
+#[test]
+fn tmux_does_not_overprint_a_wide_emoji_or_leave_letters_when_the_row_disappears() {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+    let mut previous = Buffer::empty(Rect::new(0, 0, 16, 1));
+    previous.set_string(0, 0, "other-row", Style::default());
+    let mut current = Buffer::empty(previous.area);
+    current.set_string(0, 0, "🎞️.jpg", Style::default());
+    super::draw::protect_tmux_emoji_cells(&mut current);
+    let updates = previous.diff(&current);
+    assert!(!updates.iter().any(|(x, _, _)| *x == 1));
+    assert!(
+        updates
+            .iter()
+            .any(|(x, _, cell)| *x == 2 && cell.symbol() == ".")
+    );
+    assert!(
+        current
+            .diff(&previous)
+            .iter()
+            .any(|(x, _, cell)| *x == 1 && cell.symbol() == "t")
+    );
+}
+
+#[test]
+fn folder_preview_reuses_the_current_listing_but_not_an_invalidated_one() {
+    let mut app = app();
+    app.input = InputMode::Normal;
+    app.entries = vec![Entry {
+        kind: EntryKind::Folder,
+        ..entry("folder")
+    }];
+    app.browser
+        .cache_directory("folder".into(), vec![entry("inside")]);
+    app.handle_key(KeyCode::Char('p'), KeyModifiers::NONE)
+        .unwrap();
+    assert!(
+        matches!(&app.input, InputMode::InfoFolderView { entries, .. } if entries[0].id == "inside")
+    );
+    assert!(app.modal_request.is_none());
+    app.browser.invalidate();
+    assert!(app.browser.current_listing("folder").is_none());
+}

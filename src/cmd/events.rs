@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let client = super::cli_client()?;
     let config = super::cli_config();
-    let nerd_font = config.cli_nerd_font;
+    let nerd_font = config.cli_nerd_font && super::output::stdout_terminal();
 
     let mut playback = false;
     let mut json = false;
@@ -57,7 +57,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
 
-    let spinner = super::Spinner::new("Fetching events...");
+    let spinner = (!json).then(|| super::Spinner::new("Fetching events..."));
     let resp = if playback {
         client.with_player_owner(|| client.list_events(limit, true))?
     } else {
@@ -155,24 +155,34 @@ pub fn run(args: &[String]) -> Result<()> {
         .max(4);
     let w_date = rows.iter().map(|r| r.date.len()).max().unwrap_or(7).max(7);
 
-    let term_width = crossterm::terminal::size()
-        .map(|(w, _)| w as usize)
-        .unwrap_or(120);
+    let term_width = super::output::table_width();
     let fixed = w_event + 2 + w_icon + 2 + w_date + 8;
+    if super::output::stdout_terminal() && term_width < fixed + 12 {
+        for r in &rows {
+            let label = crate::display::fit_name(&r.event, term_width / 3);
+            let name =
+                crate::display::fit_name(&r.name, term_width.saturating_sub(label.width() + 2));
+            styledln!("\x1b[{}m{}\x1b[0m  {name}", r.event_color, label);
+            styledln!("  \x1b[2m{}\x1b[0m", r.date);
+        }
+        return Ok(());
+    }
     let w_name = w_name.min(term_width.saturating_sub(fixed).max(12));
 
-    println!(
+    styledln!(
         "\x1b[2m{:<w_event$}  {:<w_icon$}  {:<w_name$}  TIME\x1b[0m",
-        "EVENT", "", "NAME",
+        "EVENT",
+        "",
+        "NAME",
     );
 
     for r in &rows {
-        let name = super::truncate(&r.name, w_name);
-        println!(
-            "\x1b[{ec}m{event:<w_event$}\x1b[0m  {icon:<w_icon$}  {name:<w_name$}  {date}",
+        let name = super::output::cell(&r.name, w_name);
+        styledln!(
+            "\x1b[{ec}m{event}\x1b[0m  {icon}  {name}  {date}",
             ec = r.event_color,
-            event = r.event,
-            icon = r.kind_icon,
+            event = super::output::cell(&r.event, w_event),
+            icon = super::output::cell(r.kind_icon, w_icon),
             name = name,
             date = r.date,
         );

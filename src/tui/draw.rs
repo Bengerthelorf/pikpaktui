@@ -26,6 +26,29 @@ type SettingsCategory = (&'static str, Vec<SettingItem>);
 
 mod browser_panes;
 
+/// tmux accounts for both cells of a VS16 emoji. Ratatui 0.30 may send
+/// an extra blank for its second cell if the old row had content there.
+/// Crossterm then advances one cell too far and leaves a ghost at the end
+/// of the filename. Protect only that blank, for this frame.
+pub(super) fn protect_tmux_emoji_cells(buffer: &mut ratatui::buffer::Buffer) {
+    use unicode_width::UnicodeWidthStr;
+    for row in buffer
+        .content
+        .chunks_mut(usize::from(buffer.area.width).max(1))
+    {
+        for i in 1..row.len() {
+            let symbol = row[i - 1].symbol();
+            if symbol.len() >= 4
+                && symbol.contains('\u{fe0f}')
+                && symbol.width() == 2
+                && row[i].symbol() == " "
+            {
+                row[i].set_skip(true);
+            }
+        }
+    }
+}
+
 impl App {
     fn text_input_display(&self, value: &str, max_width: usize) -> String {
         text_input_view(value, self.text_cursor, max_width, self.cursor_visible)
@@ -519,13 +542,13 @@ impl App {
         }
         if !entry.created_time.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  Created:", Style::default().fg(Color::Cyan)),
+                Span::styled("  Created: ", Style::default().fg(Color::Cyan)),
                 Span::styled(&entry.created_time, Style::default().fg(Color::DarkGray)),
             ]));
         }
         if !entry.modified_time.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  Modified:", Style::default().fg(Color::Cyan)),
+                Span::styled("  Modified: ", Style::default().fg(Color::Cyan)),
                 Span::styled(&entry.modified_time, Style::default().fg(Color::DarkGray)),
             ]));
         }
@@ -658,7 +681,7 @@ impl App {
 
     /// Split the area into a main content region and an optional help bar row.
     fn layout_with_help_bar(&self, area: Rect) -> (Rect, Option<Rect>) {
-        if self.config.show_help_bar {
+        if self.config.show_help_bar || matches!(self.input, InputMode::Find(_)) {
             let outer = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Min(1), Constraint::Length(1)])
@@ -797,150 +820,12 @@ impl App {
         self.draw_browser_panes(f, main_area);
 
         if let Some(bar_area) = help_bar_area {
-            let pairs = self.help_pairs();
-            let quota_info = match (self.quota_used, self.quota_limit) {
-                (Some(used), Some(limit)) if limit > 0 => {
-                    let pct = (used as f64 / limit as f64).clamp(0.0, 1.0);
-                    let bar_color = if pct >= 0.9 {
-                        Color::Red
-                    } else if pct >= 0.7 {
-                        Color::Yellow
-                    } else {
-                        Color::Cyan
-                    };
-                    use crate::config::QuotaBarStyle;
-                    match self.config.quota_bar_style {
-                        QuotaBarStyle::Bar => {
-                            const BAR_W: usize = 10;
-                            let filled = (pct * BAR_W as f64).round() as usize;
-                            let used_str = format_size(used);
-                            let limit_str = format_size(limit);
-                            let total_w =
-                                (3 + used_str.len() + 3 + limit_str.len() + 2 + BAR_W + 1) as u16;
-                            let spans: Vec<Span<'static>> = vec![
-                                Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
-                                Span::styled(
-                                    used_str,
-                                    Style::default()
-                                        .fg(Color::White)
-                                        .add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(" / ", Style::default().fg(Color::DarkGray)),
-                                Span::styled(limit_str, Style::default().fg(Color::DarkGray)),
-                                Span::styled("  ", Style::default()),
-                                Span::styled("▪".repeat(filled), Style::default().fg(bar_color)),
-                                Span::styled(
-                                    "▫".repeat(BAR_W - filled),
-                                    Style::default().fg(Color::DarkGray),
-                                ),
-                                Span::styled(" ", Style::default()),
-                            ];
-                            Some((spans, total_w))
-                        }
-                        QuotaBarStyle::Percent => {
-                            let pct_str = format!("{:.0}%", pct * 100.0);
-                            let used_str = format_size(used);
-                            let limit_str = format_size(limit);
-                            // " │ " + used + " / " + limit + " " + pct + " "
-                            let total_w =
-                                (3 + used_str.len() + 3 + limit_str.len() + 1 + pct_str.len() + 1)
-                                    as u16;
-                            let spans: Vec<Span<'static>> = vec![
-                                Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
-                                Span::styled(
-                                    used_str,
-                                    Style::default()
-                                        .fg(Color::White)
-                                        .add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(" / ", Style::default().fg(Color::DarkGray)),
-                                Span::styled(limit_str, Style::default().fg(Color::DarkGray)),
-                                Span::styled(" ", Style::default()),
-                                Span::styled(
-                                    pct_str,
-                                    Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(" ", Style::default()),
-                            ];
-                            Some((spans, total_w))
-                        }
-                    }
-                }
-                (Some(used), None) => {
-                    let used_str = format_size(used);
-                    let total_w = (3 + used_str.len() + 6) as u16;
-                    let spans: Vec<Span<'static>> = vec![
-                        Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
-                        Span::styled(
-                            used_str,
-                            Style::default()
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" used ", Style::default().fg(Color::DarkGray)),
-                    ];
-                    Some((spans, total_w))
-                }
-                _ => None,
-            };
-
-            let update_badge: Option<(Vec<Span<'static>>, u16)> =
-                if self.config.update_check == crate::config::UpdateCheck::Notify {
-                    self.update_available.as_ref().map(|v| {
-                        let text = format!(" ↑ v{} ", v);
-                        let w = unicode_width::UnicodeWidthStr::width(text.as_str()) as u16 + 3;
-                        let spans = vec![
-                            Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
-                            Span::styled(
-                                text,
-                                Style::default()
-                                    .fg(Color::Yellow)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                        ];
-                        (spans, w)
-                    })
-                } else {
-                    None
-                };
-
-            let mut right_spans: Vec<Span<'static>> = Vec::new();
-            let mut right_w: u16 = 0;
-
-            if let Some((badge_spans, badge_w)) = update_badge {
-                right_spans.extend(badge_spans);
-                right_w += badge_w;
-            }
-            if let Some((quota_spans, quota_w)) = quota_info {
-                right_spans.extend(quota_spans);
-                right_w += quota_w;
-            }
-
-            if right_w > 0 {
-                let right_w = right_w.min(bar_area.width.saturating_sub(4));
-                let help_w = bar_area.width.saturating_sub(right_w);
-                let mut help_spans = vec![Span::raw(" ")];
-                help_spans.extend(Self::styled_help_spans_fit(
-                    &pairs,
-                    (help_w as usize).saturating_sub(1),
-                ));
-                let chunks = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Length(help_w), Constraint::Length(right_w)])
-                    .split(bar_area);
-                f.render_widget(Paragraph::new(Line::from(help_spans)), chunks[0]);
-                f.render_widget(Paragraph::new(Line::from(right_spans)), chunks[1]);
-            } else {
-                let mut help_spans = vec![Span::raw(" ")];
-                help_spans.extend(Self::styled_help_spans_fit(
-                    &pairs,
-                    (bar_area.width as usize).saturating_sub(1),
-                ));
-                f.render_widget(Paragraph::new(Line::from(help_spans)), bar_area);
-            }
+            self.draw_help_bar(f, bar_area);
         }
-
-        self.draw_status_toast(f, main_area);
+        if help_bar_area.is_none() || !matches!(self.input, InputMode::Normal | InputMode::Find(_))
+        {
+            self.draw_status_toast(f, main_area);
+        }
         self.draw_overlay(f);
 
         if self.loading
@@ -955,6 +840,247 @@ impl App {
 
         if self.show_help_sheet {
             self.draw_help_sheet(f);
+        }
+    }
+
+    fn draw_help_bar(&self, f: &mut Frame, bar_area: Rect) {
+        if let InputMode::Find(find) = &self.input {
+            use unicode_width::UnicodeWidthStr;
+            let width = bar_area.width as usize;
+            let label = if width >= 28 { " Find  " } else { " " };
+            let count = find.counter(self.selected);
+            let tips = if width >= 70 {
+                "   ↑↓ next   Enter keep   Esc cancel "
+            } else if width >= 44 {
+                "   ↑↓   ↵ keep   Esc "
+            } else {
+                " "
+            };
+            let budget = width.saturating_sub(label.width() + count.width() + tips.width() + 1);
+            let query = self.text_input_display(&find.query, budget);
+            let pad = " ".repeat(budget.saturating_sub(query.width()));
+            let color = if count == "No match" {
+                Color::Yellow
+            } else {
+                Color::Cyan
+            };
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(
+                        label,
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(query),
+                    Span::raw(" "),
+                    Span::styled(count, Style::default().fg(color)),
+                    Span::raw(pad),
+                    Span::styled(tips, Style::default().fg(Color::DarkGray)),
+                ]),
+                bar_area,
+            );
+            return;
+        }
+        if matches!(self.input, InputMode::Normal)
+            && let Some(status) = self.status_message.as_ref()
+            && status.expires_at >= std::time::Instant::now()
+        {
+            let (label, color) = match status.kind {
+                StatusKind::Info => ("✓", Color::Green),
+                StatusKind::Warning => ("Notice", Color::Yellow),
+                StatusKind::Error => ("Error", Color::Red),
+            };
+            let label = format!(" {label}  ");
+            let budget = (bar_area.width as usize)
+                .saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()));
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(
+                        label,
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(truncate_name(&status.text, budget)),
+                ]),
+                bar_area,
+            );
+            return;
+        }
+        let pairs = self.help_pairs();
+        let quota_info = match (self.quota_used, self.quota_limit) {
+            (Some(used), Some(limit)) if limit > 0 => {
+                let pct = (used as f64 / limit as f64).clamp(0.0, 1.0);
+                let bar_color = if pct >= 0.9 {
+                    Color::Red
+                } else if pct >= 0.7 {
+                    Color::Yellow
+                } else {
+                    Color::Cyan
+                };
+                use crate::config::QuotaBarStyle;
+                match self.config.quota_bar_style {
+                    QuotaBarStyle::Bar => {
+                        const BAR_W: usize = 10;
+                        let filled = (pct * BAR_W as f64).round() as usize;
+                        let used_str = format_size(used);
+                        let limit_str = format_size(limit);
+                        let total_w =
+                            (3 + used_str.len() + 3 + limit_str.len() + 2 + BAR_W + 1) as u16;
+                        let spans: Vec<Span<'static>> = vec![
+                            Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                used_str,
+                                Style::default()
+                                    .fg(Color::White)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(" / ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(limit_str, Style::default().fg(Color::DarkGray)),
+                            Span::styled("  ", Style::default()),
+                            Span::styled("▪".repeat(filled), Style::default().fg(bar_color)),
+                            Span::styled(
+                                "▫".repeat(BAR_W - filled),
+                                Style::default().fg(Color::DarkGray),
+                            ),
+                            Span::styled(" ", Style::default()),
+                        ];
+                        Some((spans, total_w))
+                    }
+                    QuotaBarStyle::Percent => {
+                        let pct_str = format!("{:.0}%", pct * 100.0);
+                        let used_str = format_size(used);
+                        let limit_str = format_size(limit);
+                        // " │ " + used + " / " + limit + " " + pct + " "
+                        let total_w =
+                            (3 + used_str.len() + 3 + limit_str.len() + 1 + pct_str.len() + 1)
+                                as u16;
+                        let spans: Vec<Span<'static>> = vec![
+                            Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                used_str,
+                                Style::default()
+                                    .fg(Color::White)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(" / ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(limit_str, Style::default().fg(Color::DarkGray)),
+                            Span::styled(" ", Style::default()),
+                            Span::styled(
+                                pct_str,
+                                Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(" ", Style::default()),
+                        ];
+                        Some((spans, total_w))
+                    }
+                }
+            }
+            (Some(used), None) => {
+                let used_str = format_size(used);
+                let total_w = (3 + used_str.len() + 6) as u16;
+                let spans: Vec<Span<'static>> = vec![
+                    Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        used_str,
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" used ", Style::default().fg(Color::DarkGray)),
+                ];
+                Some((spans, total_w))
+            }
+            _ => None,
+        };
+
+        let update_badge: Option<(Vec<Span<'static>>, u16)> =
+            if self.config.update_check == crate::config::UpdateCheck::Notify {
+                self.update_available.as_ref().map(|v| {
+                    let text = format!(" ↑ v{} ", v);
+                    let w = unicode_width::UnicodeWidthStr::width(text.as_str()) as u16 + 3;
+                    let spans = vec![
+                        Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(
+                            text,
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ];
+                    (spans, w)
+                })
+            } else {
+                None
+            };
+
+        let mut right_spans: Vec<Span<'static>> = Vec::new();
+        let mut right_w: u16 = 0;
+
+        if let Some((badge_spans, badge_w)) = update_badge {
+            right_spans.extend(badge_spans);
+            right_w += badge_w;
+        }
+        // Keep a complete key hint before spending space on storage.
+        // A clipped quota or a half-drawn progress bar is misleading.
+        if let Some((quota_spans, quota_w)) = quota_info {
+            if bar_area.width >= right_w + quota_w + 66 {
+                right_spans.extend(quota_spans);
+                right_w += quota_w;
+            } else if bar_area.width >= right_w + 72
+                && let (Some(used), Some(limit)) = (self.quota_used, self.quota_limit)
+                && limit > 0
+            {
+                let percent = (used as f64 / limit as f64 * 100.).min(100.);
+                let label = format!(" │ {percent:.0}% used ");
+                right_w += unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+                right_spans.push(Span::styled(
+                    label,
+                    Style::default().fg(if percent >= 90. {
+                        Color::Red
+                    } else {
+                        Color::Gray
+                    }),
+                ));
+            }
+        }
+        if right_w + 20 > bar_area.width {
+            right_spans.clear();
+            right_w = 0;
+        }
+        let help_w = bar_area.width.saturating_sub(right_w);
+        let mut left = vec![Span::raw(" ")];
+        let compact = [
+            ("h", "help"),
+            ("q", "quit"),
+            ("?", "actions"),
+            ("/", "search"),
+            ("↑↓", "move"),
+        ];
+        let hints = if matches!(self.input, InputMode::Normal) && help_w < 56 {
+            &compact[..]
+        } else {
+            &pairs
+        };
+        left.extend(Self::styled_help_spans_fit(
+            hints,
+            help_w.saturating_sub(1) as usize,
+        ));
+        f.render_widget(
+            Line::from(left),
+            Rect {
+                width: help_w,
+                ..bar_area
+            },
+        );
+        if right_w > 0 {
+            f.render_widget(
+                Line::from(right_spans),
+                Rect {
+                    x: bar_area.x + help_w,
+                    width: right_w,
+                    ..bar_area
+                },
+            );
         }
     }
 
@@ -1034,7 +1160,12 @@ impl App {
                 state,
                 PreviewState::Empty | PreviewState::Loading | PreviewState::FileBasicInfo
             )
-            && let Some(entry) = entry.filter(|entry| Self::has_thumbnail_slot(entry))
+            // A video without a thumbnail URL has no image request to retry.
+            // Give its metadata the whole pane instead of showing a false error.
+            && let Some(entry) = entry.filter(|entry| {
+                super::browser::inline_thumbnail_url(entry).is_some()
+                    || theme::categorize(entry) == theme::FileCategory::Image
+            })
         {
             use super::thumbnail_placeholder::{ThumbnailPlaceholder, draw_thumbnail_placeholder};
             let placeholder = if matches!(state, PreviewState::Loading) {
@@ -1050,7 +1181,10 @@ impl App {
                 self.styled_block()
                     .title(format!(
                         " {} ",
-                        truncate_name(&entry.name, area.width.saturating_sub(4) as usize)
+                        crate::display::fit_name(
+                            &entry.name,
+                            area.width.saturating_sub(4) as usize
+                        )
                     ))
                     .title_style(Style::default().fg(Color::DarkGray))
                     .border_style(Style::default().fg(Color::DarkGray)),
@@ -1079,7 +1213,7 @@ impl App {
                                 .map(|e| {
                                     format!(
                                         " {} ",
-                                        truncate_name(
+                                        crate::display::fit_name(
                                             &e.name,
                                             area.width.saturating_sub(4) as usize
                                         )
@@ -1108,7 +1242,7 @@ impl App {
                                 .map(|e| {
                                     format!(
                                         " {} ",
-                                        truncate_name(
+                                        crate::display::fit_name(
                                             &e.name,
                                             area.width.saturating_sub(4) as usize
                                         )
@@ -1160,7 +1294,16 @@ impl App {
                 size,
                 truncated,
             } => {
-                let title = format!(" {} ({}) ", truncate_name(name, 25), format_size(*size));
+                let size = format_size(*size);
+                let budget = (area.width as usize).saturating_sub(size.len() + 7);
+                let title = if budget >= 8 {
+                    format!(" {} ({size}) ", crate::display::fit_name(name, budget))
+                } else {
+                    format!(
+                        " {} ",
+                        crate::display::fit_name(name, area.width.saturating_sub(4) as usize)
+                    )
+                };
 
                 let inner_height = area.height.saturating_sub(2) as usize;
                 let max_lines = inner_height.saturating_sub(if *truncated { 1 } else { 0 });
@@ -1240,7 +1383,7 @@ impl App {
                                 .map(|e| {
                                     format!(
                                         " {} ",
-                                        truncate_name(
+                                        crate::display::fit_name(
                                             &e.name,
                                             area.width.saturating_sub(4) as usize
                                         )
@@ -1279,9 +1422,9 @@ impl App {
                 match render_mode {
                     ThumbnailRenderMode::Auto => {
                         if let Some(picker) = picker.filter(|_| {
-                            !self.show_help_sheet
-                                && !(self.show_logs_overlay
-                                    && image_area.intersects(self.logs_overlay_area.get()))
+                            !(self.show_help_sheet
+                                || (self.show_logs_overlay
+                                    && image_area.intersects(self.logs_overlay_area.get())))
                         }) {
                             self.draw_prepared_image(
                                 f,
@@ -1315,7 +1458,15 @@ impl App {
                 f.render_widget(info_p, info_area);
 
                 let title = entry
-                    .map(|e| format!(" \u{1f5bc} {} ", truncate_name(&e.name, 25)))
+                    .map(|e| {
+                        format!(
+                            " \u{1f5bc} {} ",
+                            crate::display::fit_name(
+                                &e.name,
+                                area.width.saturating_sub(7) as usize
+                            )
+                        )
+                    })
                     .unwrap_or_else(|| " Preview ".to_string());
 
                 let border = self
@@ -1345,7 +1496,7 @@ impl App {
                                 .map(|e| {
                                     format!(
                                         " {} ",
-                                        truncate_name(
+                                        crate::display::fit_name(
                                             &e.name,
                                             area.width.saturating_sub(4) as usize
                                         )
@@ -1399,7 +1550,13 @@ impl App {
 
                 let p = Paragraph::new(Text::from(lines)).block(
                     self.styled_block()
-                        .title(format!(" \u{2139} {} ", truncate_name(&info.name, 25)))
+                        .title(format!(
+                            " \u{2139} {} ",
+                            crate::display::fit_name(
+                                &info.name,
+                                area.width.saturating_sub(6) as usize
+                            )
+                        ))
                         .title_style(
                             Style::default()
                                 .fg(Color::Cyan)
@@ -1456,16 +1613,20 @@ impl App {
         match &self.input {
             InputMode::Normal => {
                 vec![
-                    ("j/k/g/G", "nav"),
-                    ("Ctrl+U/D", "half page"),
-                    ("Enter", "open"),
-                    ("Bksp", "back"),
-                    (":", "goto"),
-                    ("u/U", "upload/status"),
-                    ("r", "refresh"),
-                    ("?", "actions"),
+                    ("↑↓", "move"),
+                    ("↵", "open"),
+                    ("←", "back"),
                     ("h", "help"),
                     ("q", "quit"),
+                    ("/", "search"),
+                    ("?", "actions"),
+                    ("Ctrl+F", "find"),
+                    ("0", "auto"),
+                    (":", "goto"),
+                    ("a", "cart"),
+                    ("r", "refresh"),
+                    (",", "settings"),
+                    ("Ctrl+U/D", "half page"),
                 ]
             }
             InputMode::MovePicker { .. } | InputMode::CopyPicker { .. } => vec![
@@ -1488,6 +1649,7 @@ impl App {
             InputMode::Rename { .. } | InputMode::Mkdir { .. } => {
                 vec![("Enter", "confirm"), ("Esc", "cancel")]
             }
+            InputMode::Find(_) => vec![("↑↓", "next"), ("Enter", "keep"), ("Esc", "cancel")],
             InputMode::LibraryPending => vec![("Esc", "back")],
             InputMode::Library(page) => match page.source {
                 super::library::Source::Links => {
@@ -1771,6 +1933,7 @@ impl App {
 
         match &self.input {
             InputMode::Normal
+            | InputMode::Find(_)
             | InputMode::Login { .. }
             | InputMode::MovePicker { .. }
             | InputMode::CopyPicker { .. }
@@ -2731,14 +2894,10 @@ impl App {
                     ("S", "Cycle sort"),
                     ("R", "Reverse sort"),
                 ];
-                if !self.config.show_preview {
-                    nav.push(("Space", "File info"));
-                } else if !self.config.lazy_preview {
-                    nav.push(("Space", "Load preview"));
-                }
+                nav.push(("Space", "File info"));
                 nav.push(("p", "Preview"));
-                nav.push(("v", "Toggle inline thumbnails"));
-                nav.push(("[ / ]", "Smaller / larger thumbnails"));
+                nav.push(("v", "Thumbnails"));
+                nav.push(("[ / ]", "Thumbnail size"));
                 nav.push(("w", "Watch (streams)"));
 
                 vec![
@@ -2755,6 +2914,19 @@ impl App {
                             ("y", "Copy link"),
                             ("Y", "Sharing status"),
                             ("a", "Add to cart"),
+                        ],
+                    ),
+                    (
+                        "Browser",
+                        vec![
+                            ("-", "Fewer columns"),
+                            ("+ / =", "More columns"),
+                            ("0", "Auto columns"),
+                            ("Ctrl+F", "Find in folder"),
+                            ("/", "Search drive"),
+                            (":", "Go to path"),
+                            ("F", "Starred files"),
+                            ("H / P", "Recent / watched"),
                         ],
                     ),
                     (
@@ -4028,7 +4200,7 @@ impl App {
                 vec![
                     (
                         "Columns".into(),
-                        "a: auto; digits: fixed count; Left/Right: adjust".into(),
+                        "a auto (max 3) · digits fixed · ←/→ adjust".into(),
                         match draft.columns {
                             crate::config::ColumnCount::Auto => "Auto".into(),
                             crate::config::ColumnCount::Fixed(n) => n.to_string(),
@@ -4036,7 +4208,7 @@ impl App {
                     ),
                     (
                         "Minimum Column Width".into(),
-                        "Terminal cells (minimum 16); digits or +/-".into(),
+                        "Fixed ≥16 cells · auto ≥40 · digits or +/-".into(),
                         draft.column_min_width.max(16).to_string(),
                     ),
                     (
@@ -4805,7 +4977,7 @@ fn share_detail_lines(share: &crate::pikpak::MyShare, width: u16) -> Vec<Line<'s
 fn help_sheet_width(terminal_width: u16) -> u16 {
     terminal_width
         .saturating_sub(4)
-        .clamp(44, 92)
+        .clamp(44, 132)
         .min(terminal_width)
 }
 
@@ -4816,7 +4988,7 @@ fn help_column_count(inner_width: usize, section_count: usize, key_width: usize)
     if section_count == 0 {
         return 0;
     }
-    let min_column_width = key_width + 2 + 10;
+    let min_column_width = key_width + 2 + if inner_width >= 56 { 18 } else { 12 };
     (inner_width / min_column_width).max(1).min(section_count)
 }
 
@@ -5117,7 +5289,7 @@ mod help_layout_tests {
             assert!(help_sheet_width(terminal_width) <= terminal_width);
         }
         assert_eq!(help_sheet_width(40), 40);
-        assert_eq!(help_sheet_width(100), 92);
+        assert_eq!(help_sheet_width(100), 96);
     }
 
     #[test]

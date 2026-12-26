@@ -19,6 +19,7 @@ pikpaktui ls [options] [path]
 
 | Flag | Description |
 |------|-------------|
+| `-1`, `--one-per-line` | Full names, one per line. Incompatible with `-l`, `-J` and tree output. |
 | `-l`, `--long` | Long format — shows ID, size, date, and name |
 | `-J`, `--json` | Output as JSON array |
 | `-s`, `--sort <field>` | Sort by `name`, `size`, `created`, `modified`, `content-modified`, `type`, `extension`, `none` |
@@ -27,6 +28,8 @@ pikpaktui ls [options] [path]
 | `-r`, `--reverse` | Reverse sort order |
 | `--tree` | Recursive tree view |
 | `--depth=N` | Limit tree depth to N levels |
+
+Short listings use a grid in the terminal and one full name per line in a pipe. Control characters are replaced for display. Use `-J` for exact names. `--depth` takes a positive integer and implies `--tree`. Tree output does not support `-J`.
 
 The `size` sort uses recursive folder sizes with `--folder-stats`. The `content-modified` sort enables folder statistics automatically and orders by the newest descendant file. Ordinary files use their own size and modification time. The `modified` sort uses each entry’s own modification time. With folder statistics, `-l` shows the recursive size and content time (own time with `--sort=modified`) and `-J` adds a `folder_stats` object to directory entries.
 
@@ -305,6 +308,8 @@ pikpaktui download [options] <path>
 pikpaktui download [options] -t <local_dir> <path...>
 ```
 
+Single-file downloads show a transient progress line in an interactive terminal. Speed and ETA appear when data and space permit. JSON output and pipes omit the animation. Put `--` before a path starting with `-`.
+
 | Flag | Description |
 |------|-------------|
 | `-o`, `--output <file>` | Custom output filename (single file only) |
@@ -353,6 +358,8 @@ Upload local files to PikPak. Supports deduplication (instant if file already ex
 pikpaktui upload [options] <local_path> [remote_path]
 pikpaktui upload [options] -t <remote_dir> <local...>
 ```
+
+The terminal shows separate hashing, preparation and transfer stages. For a batch, use `-t`. All inputs are checked for regular files before the first upload. Use `--` before names starting with `-`.
 
 | Flag | Description |
 |------|-------------|

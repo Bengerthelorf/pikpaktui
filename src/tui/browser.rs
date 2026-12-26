@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
 
 use crate::config::{ColumnCount, TuiConfig, sort_entries_with_stats};
 use crate::pikpak::{Entry, EntryKind};
@@ -50,8 +49,9 @@ const MAX_FILE_PREVIEWS: usize = 24;
 const CURSOR_SETTLE: Duration = Duration::from_millis(300);
 
 const MIN_AUTO_PANE_WIDTH: usize = 40;
-const MAX_AUTO_TARGET_WIDTH: usize = 72;
-const MAX_AUTO_PANES: usize = 5;
+// Two panes remain useful in an 80-cell shell. A third pane needs enough
+// room for a path, names and metadata before it earns screen space.
+const THREE_PANE_WIDTH: usize = 156;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PaneKind {
@@ -67,14 +67,6 @@ pub(super) struct PreviewTarget {
     pub entry: Entry,
     /// Folders between the active directory and this entry's parent.
     pub path: Vec<Entry>,
-}
-
-#[derive(Clone, Copy)]
-struct AutoLayout {
-    width: u16,
-    min_width: u16,
-    count: usize,
-    ready: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -106,65 +98,59 @@ pub(super) struct PanePlan {
     pub requested: Option<usize>,
 }
 
-#[cfg(test)]
-pub(super) fn pane_plan(
-    config: &TuiConfig,
-    width: u16,
-    depth: usize,
-    entries: &[Entry],
-    selected: usize,
-) -> PanePlan {
-    let name_width = if config.columns == ColumnCount::Auto {
-        directory_name_width(entries)
-    } else {
-        0
-    };
-    pane_plan_with_name_width(config, width, depth, entries.len(), selected, name_width)
-}
-
-pub(super) fn directory_name_width(entries: &[Entry]) -> usize {
-    let mut widths: Vec<_> = entries.iter().map(|e| e.name.width()).collect();
-    if widths.is_empty() {
-        return 0;
+impl PanePlan {
+    /// Split by integer cells, avoiding a constraint solver during live resizing.
+    /// Reserve a quarter of the spare space for the working pane. Fixed
+    /// layouts stay evenly divided and never lose a cell to rounding.
+    pub(super) fn areas(&self, area: Rect, minimum: u16) -> Vec<Rect> {
+        let count = self.panes.len();
+        let extra = if self.requested.is_none() && count > 1 {
+            let spare = usize::from(area.width)
+                .saturating_sub(count * usize::from(minimum).max(MIN_AUTO_PANE_WIDTH));
+            spare / 4
+        } else {
+            0
+        };
+        let shared = usize::from(area.width) - extra;
+        let mut x = area.x;
+        (0..count)
+            .map(|i| {
+                let width = shared / count
+                    + usize::from(i < shared % count)
+                    + if i == self.active { extra } else { 0 };
+                let pane = Rect::new(x, area.y, width as u16, area.height);
+                x += pane.width;
+                pane
+            })
+            .collect()
     }
-    let index = widths.len().saturating_sub(1) * 4 / 5;
-    *widths.select_nth_unstable(index).1
 }
 
-pub(super) fn pane_plan_with_name_width(
-    config: &TuiConfig,
-    width: u16,
-    depth: usize,
-    entry_count: usize,
-    selected: usize,
-    name_width: usize,
-) -> PanePlan {
-    // Terminal layout uses character cells, not pixels. Unicode display width
-    // includes CJK and emoji; a percentile prevents one huge filename from
-    // collapsing an otherwise readable layout. Use the whole directory so
-    // moving the cursor never changes the number of panes.
+fn pane_count(columns: ColumnCount, width: u16, min_width: u16) -> (usize, Option<usize>) {
     let width = usize::from(width);
-    let min_width = usize::from(config.column_min_width.max(16));
-    let (count, requested) = match config.columns {
+    let min_width = usize::from(min_width.max(16));
+    match columns {
         ColumnCount::Fixed(n) => {
             let requested = n.max(1);
             (requested.min((width / min_width).max(1)), Some(requested))
         }
         ColumnCount::Auto => {
-            let thumb_width = if config.inline_thumbnails {
-                config.inline_thumbnail_size.dimensions().0 as usize + 1
-            } else {
-                0
-            };
-            // Use spare cells to widen panes once the browser has enough
-            // room for the current directory, its parents and previews.
             let min_width = min_width.max(MIN_AUTO_PANE_WIDTH);
-            let preferred = name_width
-                .saturating_add(12 + thumb_width)
-                .clamp(min_width, min_width.max(MAX_AUTO_TARGET_WIDTH));
-            ((width / preferred).clamp(1, MAX_AUTO_PANES), None)
+            let limit = if width >= THREE_PANE_WIDTH { 3 } else { 2 };
+            ((width / min_width).clamp(1, limit), None)
         }
-    };
+    }
+}
+
+fn pane_plan(
+    config: &TuiConfig,
+    width: u16,
+    depth: usize,
+    entries: &[Entry],
+    selected: usize,
+    columns: ColumnCount,
+) -> PanePlan {
+    let (count, requested) = pane_count(columns, width, config.column_min_width);
     let preview_slots = usize::from(config.show_preview && count > 1);
     let active = depth.min(count - 1 - preview_slots);
     let start_depth = depth - active;
@@ -172,7 +158,7 @@ pub(super) fn pane_plan_with_name_width(
     panes.push(PaneKind::Active);
     for offset in 0..count - active - 1 {
         let index = selected.saturating_add(offset);
-        panes.push(if config.show_preview && index < entry_count {
+        panes.push(if config.show_preview && index < entries.len() {
             PaneKind::Preview(index)
         } else {
             PaneKind::Empty
@@ -190,7 +176,6 @@ pub(super) struct DirectorySnapshot {
     pub entries: Vec<Entry>,
     pub selected: usize,
     pub scroll: Cell<usize>,
-    pub name_width: usize,
     generation: u64,
     touched: Instant,
 }
@@ -235,7 +220,9 @@ pub(super) struct BrowserState {
     pub visible_file_images: RefCell<HashSet<String>>,
     pub thumbnail_entries: RefCell<HashMap<String, Entry>>,
     preview_targets: RefCell<Vec<PreviewTarget>>,
-    auto_layout: Cell<Option<AutoLayout>>,
+    /// Keyboard adjustments never leak into config saves in other views.
+    pub column_override: Option<ColumnCount>,
+    pub viewport_width: Cell<u16>,
     restore_selection: Option<(String, String)>,
     pub failed: HashSet<LoadKey>,
     last_clicked_entry: Option<String>,
@@ -246,6 +233,13 @@ pub(super) struct BrowserState {
 }
 
 impl BrowserState {
+    pub(super) fn current_listing(&self, id: &str) -> Option<&[Entry]> {
+        self.directories
+            .get(id)
+            .filter(|s| s.generation == self.generation)
+            .map(|s| s.entries.as_slice())
+    }
+
     pub fn cache_directory(&mut self, id: String, entries: Vec<Entry>) {
         let old = self.directories.remove(&id);
         let selected = old
@@ -254,14 +248,12 @@ impl BrowserState {
             .and_then(|selected| entries.iter().position(|e| e.id == selected.id))
             .unwrap_or(0);
         let scroll = old.map(|s| s.scroll.get()).unwrap_or(0);
-        let name_width = directory_name_width(&entries);
         self.directories.insert(
             id,
             DirectorySnapshot {
                 entries,
                 selected,
                 scroll: Cell::new(scroll),
-                name_width,
                 generation: self.generation,
                 touched: Instant::now(),
             },
@@ -355,10 +347,10 @@ impl BrowserState {
             return false;
         }
         match key {
-            LoadKey::Directory(id) => !self
+            LoadKey::Directory(id) => self
                 .directories
                 .get(id)
-                .is_some_and(|s| s.generation == self.generation),
+                .is_none_or(|s| s.generation != self.generation),
             LoadKey::InlineImage(url) => {
                 !self.inline_images.contains_key(url)
                     || (self.visible_file_images.borrow().contains(url)
@@ -428,121 +420,95 @@ pub(super) fn inline_thumbnail_url(entry: &Entry) -> Option<&str> {
 }
 
 impl App {
+    fn browser_columns(&self) -> ColumnCount {
+        self.browser.column_override.unwrap_or(self.config.columns)
+    }
+
+    pub(super) fn adjust_columns(&mut self, key: char) {
+        let width = self.browser.viewport_width.get();
+        let minimum = self.config.column_min_width.max(16);
+        let count = self.browser_pane_plan(width).panes.len();
+        let columns = match key {
+            '0' => ColumnCount::Auto,
+            '-' if count > 1 => ColumnCount::Fixed(count - 1),
+            '-' => {
+                self.push_status_log(
+                    "Already at one column · 0 auto".into(),
+                    super::StatusKind::Warning,
+                );
+                return;
+            }
+            _ if usize::from(width / minimum) <= count => {
+                self.push_status_log(
+                    format!(
+                        "Widen to {} cells for {} columns · 0 auto",
+                        (count + 1) * usize::from(minimum),
+                        count + 1
+                    ),
+                    super::StatusKind::Warning,
+                );
+                return;
+            }
+            _ => ColumnCount::Fixed(count + 1),
+        };
+        self.browser.column_override = (columns != self.config.columns).then_some(columns);
+    }
+
     pub(super) fn browser_pane_plan(&self, width: u16) -> PanePlan {
-        let name_width = self
-            .browser
-            .directories
-            .get(&self.current_folder_id)
-            .map(|s| s.name_width)
-            .unwrap_or_else(|| directory_name_width(&self.entries));
-        let mut config = self.config.clone();
-        if config.columns == ColumnCount::Auto {
-            let ready = !self.loading && !self.entries.is_empty();
-            let cached = self.browser.auto_layout.get().filter(|layout| {
-                layout.width == width
-                    && layout.min_width == config.column_min_width
-                    && (layout.ready || !ready)
-            });
-            let layout = cached.unwrap_or_else(|| AutoLayout {
-                width,
-                min_width: config.column_min_width,
-                count: pane_plan_with_name_width(
-                    &config,
-                    width,
-                    self.breadcrumb.len(),
-                    self.entries.len(),
-                    self.selected,
-                    name_width,
-                )
-                .panes
-                .len(),
-                ready,
-            });
-            self.browser.auto_layout.set(Some(layout));
-            config.columns = ColumnCount::Fixed(layout.count);
-        } else {
-            self.browser.auto_layout.set(None);
-        }
-        let mut plan = pane_plan_with_name_width(
-            &config,
+        let mut plan = pane_plan(
+            &self.config,
             width,
             self.breadcrumb.len(),
-            self.entries.len(),
+            &self.entries,
             self.selected,
-            name_width,
+            self.browser_columns(),
         );
-        if self.config.columns == ColumnCount::Auto {
-            plan.requested = None;
-        }
-        self.browser.preview_targets.borrow_mut().clear();
-        if !self.config.show_preview {
-            return plan;
-        }
-        let mut target = self
-            .entries
-            .get(self.selected)
-            .cloned()
-            .map(|entry| PreviewTarget {
-                entry,
-                path: Vec::new(),
-            });
-        for pane in plan.panes.iter_mut().skip(plan.active + 1) {
-            if let Some(current) = target.take() {
-                *pane = if current.path.is_empty() {
-                    PaneKind::Preview(
-                        self.entries
-                            .iter()
-                            .position(|e| e.id == current.entry.id)
-                            .unwrap(),
-                    )
-                } else {
-                    let mut sources = self.browser.preview_targets.borrow_mut();
-                    let index = sources.len();
-                    sources.push(current.clone());
-                    PaneKind::Descendant(index)
+        let mut targets = self.browser.preview_targets.borrow_mut();
+        targets.clear();
+        if self.config.show_preview {
+            // Follow the selected branch, then its next siblings. Carry each
+            // index down the stack: finding an ID in a 50k-row listing on
+            // every frame made the bottom of the folder slower than the top.
+            let mut levels = vec![(self.entries.as_slice(), self.selected)];
+            let mut path: Vec<Entry> = Vec::new();
+            for pane in plan.panes.iter_mut().skip(plan.active + 1) {
+                while levels.last().is_some_and(|(rows, i)| *i >= rows.len()) {
+                    levels.pop();
+                    path.pop();
+                }
+                let Some((rows, index)) = levels.last_mut() else {
+                    *pane = PaneKind::Empty;
+                    continue;
                 };
-                target = self.next_preview_target(current);
-            } else {
-                *pane = PaneKind::Empty;
+                let entry = &rows[*index];
+                *pane = if path.is_empty() {
+                    PaneKind::Preview(*index)
+                } else {
+                    targets.push(PreviewTarget {
+                        entry: entry.clone(),
+                        path: path.clone(),
+                    });
+                    PaneKind::Descendant(targets.len() - 1)
+                };
+                *index += 1;
+                if entry.kind == EntryKind::Folder
+                    && entry.id != self.current_folder_id
+                    && !path.iter().any(|parent| parent.id == entry.id)
+                    && let Some(child) = self.browser.directories.get(&entry.id)
+                    && !child.entries.is_empty()
+                {
+                    path.push(entry.clone());
+                    levels.push((&child.entries, child.selected));
+                }
+            }
+        }
+        // Reclaim unused preview space without changing an explicit layout.
+        if plan.requested.is_none() {
+            while plan.panes.last() == Some(&PaneKind::Empty) {
+                plan.panes.pop();
             }
         }
         plan
-    }
-
-    fn next_preview_target(&self, mut target: PreviewTarget) -> Option<PreviewTarget> {
-        // Continue the selected path first. Once it reaches a file (or an
-        // empty directory), use following siblings to fill remaining panes.
-        if target.entry.kind == EntryKind::Folder
-            && target.entry.id != self.current_folder_id
-            && !target
-                .path
-                .iter()
-                .any(|parent| parent.id == target.entry.id)
-            && let Some(snapshot) = self.browser.directories.get(&target.entry.id)
-            && let Some(child) = snapshot.entries.get(snapshot.selected)
-        {
-            target.path.push(target.entry);
-            return Some(PreviewTarget {
-                entry: child.clone(),
-                path: target.path,
-            });
-        }
-        loop {
-            let entries = if let Some(parent) = target.path.last() {
-                &self.browser.directories.get(&parent.id)?.entries
-            } else {
-                &self.entries
-            };
-            if let Some(index) = entries.iter().position(|e| e.id == target.entry.id)
-                && let Some(next) = entries.get(index + 1)
-            {
-                return Some(PreviewTarget {
-                    entry: next.clone(),
-                    path: target.path,
-                });
-            }
-            target.entry = target.path.pop()?;
-        }
     }
 
     pub(super) fn preview_target(&self, kind: PaneKind) -> Option<PreviewTarget> {
@@ -727,7 +693,7 @@ impl App {
         }
         self.resort_folder_stats();
         self.on_cursor_move();
-        if !snapshot.is_some_and(|s| s.generation == self.browser.generation) {
+        if snapshot.is_none_or(|s| s.generation != self.browser.generation) {
             self.browser.restore_selection =
                 preferred.map(|entry| (self.current_folder_id.clone(), entry));
             self.loading = true;
@@ -788,14 +754,29 @@ impl App {
         self.restore_directory(Some(child_id));
     }
 
+    pub(super) fn browser_animating(&self) -> bool {
+        !matches!(self.input, InputMode::Normal | InputMode::Find(_))
+            || self.loading
+            || self.main_listing_loading
+            || self.active_upload.is_some()
+            || self.folder_stats.running()
+            || !self.browser.in_flight.is_empty()
+            || self.preview_request.is_some()
+            || self.image_render_cache.borrow().pending_visible()
+    }
+
+    pub(super) fn cursor_settled(&self) -> bool {
+        self.last_cursor_move.elapsed() >= CURSOR_SETTLE
+    }
+
     fn browser_load_candidates(&self) -> Vec<(LoadKey, String, Option<Entry>)> {
         if !matches!(self.input, InputMode::Normal) || self.show_help_sheet {
             return Vec::new();
         }
-        let hits = self.browser.hits.borrow().clone();
-        let settled = self.last_cursor_move.elapsed() >= CURSOR_SETTLE;
+        let hits = self.browser.hits.borrow();
+        let settled = self.cursor_settled();
         let mut work: Vec<(LoadKey, String, Option<Entry>)> = Vec::new();
-        for pane in hits {
+        for pane in hits.iter() {
             if self.show_logs_overlay && pane.area.intersects(self.logs_overlay_area.get()) {
                 continue;
             }
@@ -820,10 +801,10 @@ impl App {
                         let primary = target.path.is_empty()
                             && self.current_entry().is_some_and(|e| e.id == entry.id);
                         if entry.kind == EntryKind::Folder {
-                            if !self
+                            if self
                                 .preview_request
                                 .as_ref()
-                                .is_some_and(|r| r.target == entry.id)
+                                .is_none_or(|r| r.target != entry.id)
                             {
                                 work.push((
                                     LoadKey::Directory(entry.id.clone()),
@@ -831,14 +812,16 @@ impl App {
                                     None,
                                 ));
                             }
-                        } else if !(primary && self.preview_request.is_some())
-                            && !(primary
-                                && self.preview_target_id.as_deref() == Some(entry.id.as_str())
+                        } else {
+                            let already_previewed = self.preview_target_id.as_deref()
+                                == Some(entry.id.as_str())
                                 && !matches!(
                                     self.preview_state,
                                     PreviewState::Empty | PreviewState::FileBasicInfo
-                                ))
-                        {
+                                );
+                            if primary && (self.preview_request.is_some() || already_previewed) {
+                                continue;
+                            }
                             if let Some(url) = inline_thumbnail_url(&entry) {
                                 // One request supplies both the row thumbnail and the full preview.
                                 work.push((
@@ -1301,6 +1284,16 @@ mod tests {
         }
     }
 
+    fn pane_plan(
+        config: &TuiConfig,
+        width: u16,
+        depth: usize,
+        entries: &[Entry],
+        selected: usize,
+    ) -> PanePlan {
+        super::pane_plan(config, width, depth, entries, selected, config.columns)
+    }
+
     fn app() -> App {
         let mut app = App::new_login(PikPak::new().unwrap(), None, TuiConfig::default());
         app.input = InputMode::Normal;
@@ -1373,12 +1366,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_width_uses_unicode_and_ignores_a_single_outlier_and_cursor_moves() {
+    fn auto_count_is_independent_of_names_and_cursor_moves() {
         let config = TuiConfig::default();
         let mut short: Vec<_> = (0..20).map(|i| folder(&format!("item{i}"))).collect();
         short.push(folder(&"x".repeat(2000)));
         let count = pane_plan(&config, 160, 1, &short, 0).panes.len();
-        assert_eq!(count, 4);
+        assert_eq!(count, 3);
         assert_eq!(pane_plan(&config, 160, 1, &short, 20).panes.len(), count);
         let wide: Vec<_> = (0..20)
             .map(|_| folder("目录名称很长需要更多宽度的文件"))

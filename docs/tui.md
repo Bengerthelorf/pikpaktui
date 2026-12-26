@@ -9,13 +9,15 @@ Launch with `pikpaktui` (no arguments). On first run a login form appears. After
 
 ## File Browser
 
-Set `columns = "auto"` or a positive integer such as `4`, `5`, or `6` in
-Settings or `config.toml`. Auto mode fits up to five panes, targeting at least
-40 terminal cells per pane. Long filenames (including wide characters), inline
-thumbnails, and a higher `column_min_width` can increase the target width. The
-auto count stays stable while navigating and recalculates when the terminal
-width or the configured minimum changes. Fixed counts show fewer panes when
-the window is too narrow. The active pane's footer shows the visible/configured count.
+With `columns = "auto"` the browser adjusts as you resize the terminal. By
+default it uses one pane below 80 cells, up to two at 80–155 and up to three
+at 156 or more. Extra space favors the active directory. Unused previews give
+their space back. Increasing `column_min_width` can reduce the count.
+
+Use `-` or `+` (`=` also works) for a fixed count during this session. Press `0`
+to return to auto. Save a positive integer in Settings or `config.toml` to keep
+a fixed count across launches. The footer shows the visible and requested
+counts when the window is too narrow. Widen it to restore the requested count.
 
 The highlighted pane is the directory receiving keyboard commands. Entering
 folders moves it to the right; deeper paths shift earlier ancestors off screen
@@ -36,7 +38,7 @@ restores its cursor and scroll position.
 | `G` / `End` | Jump to bottom |
 | `PageUp` / `PageDown` | Page scroll |
 | `Ctrl+U` / `Ctrl+D` | Half-page scroll |
-| `Enter` / `→` | Open folder / play video (opens playback confirmation with quality dropdown) |
+| `Enter` / `→` | Open a folder or confirm video playback. `Enter` also opens text previews or file details. |
 | `Backspace` / `←` | Go to parent directory |
 | `w` | Stream video — opens quality/resolution picker |
 | `r` | Refresh current directory |
@@ -55,13 +57,15 @@ restores its cursor and scroll position.
 | `A` | Open cart view |
 | `D` | Open downloads view |
 | `M` | Open my shares view |
+| `-` / `+` / `=` / `0` | Fewer panes / more panes / more panes / auto (session only) |
+| `Ctrl+F` | Find a name in this listing without a network request. ↑/↓ or Tab/Shift+Tab cycle matches. Enter keeps the selection, Esc restores it and Ctrl+U clears the query. |
 | `/` | Search filenames. Tab switches between the entire drive and the current folder. Use ↑/↓ to enter byte limits and Ctrl+t to cycle file type. Enter locates a match and `a` toggles its cart selection. |
 | `F` / `H` / `P` | Browse starred files, recent activity, or recently watched files. Enter locates an item and `n` loads another page. |
 | `o` | Paste links, preview them, select with Space and submit with Enter. |
 | `O` | Offline tasks. Enter locates a completed file and `i` opens its individual statuses. |
 | `t` | Trash view |
 | `Space` | File/folder info popup |
-| `p` | Preview file content (text preview / fetch listing) |
+| `p` | Load the preview. When no preview pane is visible, open a popup. |
 | `v` | Toggle inline image thumbnails |
 | `[` / `]` | Shrink / enlarge inline thumbnails |
 | `l` | Toggle log overlay |

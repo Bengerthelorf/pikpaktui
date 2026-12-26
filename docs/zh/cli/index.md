@@ -8,6 +8,11 @@ locale: zh
 
 pikpaktui 提供 CLI 子命令，适合脚本和自动化。云端操作需要有效会话，可使用 `pikpaktui login` 或 TUI 登录。`hash` 完全离线运行；帮助、补全和自更新无需 PikPak 会话。
 
+`pikpaktui -h` 显示简短的命令清单，`pikpaktui --help` 显示各命令的用途。
+`pikpaktui help ls` 和 `pikpaktui ls --help` 均可离线查看示例。
+文件列表重定向时自动去掉颜色和图标。在终端中可用 `NO_COLOR=1` 关闭颜色。
+`ls -1` 每行输出一个文件名。若需保留文件名中的控制字符，请用 `ls -J`。
+
 ## 命令分组
 
 ### 文件管理

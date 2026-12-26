@@ -1,12 +1,15 @@
 use super::*;
+use crate::display::fit_name;
 use crate::tui::browser::{LoadKey, PaneHit, PaneKind, RowHit, inline_thumbnail_url};
 use crate::tui::thumbnail_placeholder::draw_thumbnail_placeholder;
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(super) fn draw_browser_panes(&self, f: &mut Frame, area: Rect) {
+        self.browser.viewport_width.set(area.width);
         let plan = self.browser_pane_plan(area.width);
         let count = plan.panes.len();
-        let chunks = Layout::horizontal(vec![Constraint::Fill(1); count]).split(area);
+        let chunks = plan.areas(area, self.config.column_min_width);
         let log_area = self.show_logs_overlay.then(|| {
             if count > plan.active + 1 {
                 chunks[count - 1]
@@ -42,13 +45,28 @@ impl App {
                         },
                         self.current_path_display()
                     );
-                    let status = match plan.requested {
-                        Some(requested) if requested != count => {
-                            format!("{count}/{requested} cols · active {}", plan.active + 1)
-                        }
-                        Some(_) => format!("{count} cols · active {}", plan.active + 1),
-                        None => format!("auto {count} · active {}", plan.active + 1),
+                    let mut status = match plan.requested {
+                        Some(n) if n != count => format!("{count}/{n} cols"),
+                        Some(1) => "1 col".into(),
+                        Some(_) => format!("{count} cols"),
+                        None if count == 1 => "auto 1 col".into(),
+                        None => format!("auto {count} cols"),
                     };
+                    let available = pane_area.width.saturating_sub(4) as usize;
+                    let field = self.config.sort_field.available(self.config.folder_stats);
+                    let order = if self.config.sort_reverse { " rev" } else { "" };
+                    let sort = format!("{}{}", field.as_str(), order);
+                    let layout_keys = if plan.requested.is_some() {
+                        "-/+  0 auto"
+                    } else {
+                        "-/+"
+                    };
+                    for detail in [layout_keys, &sort] {
+                        if status.width() + detail.width() + 3 <= available {
+                            status.push_str(" · ");
+                            status.push_str(detail);
+                        }
+                    }
                     let status = if let Some(control) = &self.active_upload {
                         let progress = control.snapshot();
                         format!(
@@ -92,7 +110,14 @@ impl App {
                             } else {
                                 &self.breadcrumb[depth + 1].0
                             };
-                            let selected = snapshot.entries.iter().position(|e| &e.id == child_id);
+                            let selected = snapshot
+                                .entries
+                                .get(snapshot.selected)
+                                .filter(|entry| &entry.id == child_id)
+                                .map(|_| snapshot.selected)
+                                .or_else(|| {
+                                    snapshot.entries.iter().position(|e| &e.id == child_id)
+                                });
                             let (offset, hits) = self.draw_browser_list(
                                 f,
                                 pane_area,
@@ -224,7 +249,7 @@ impl App {
                     self.styled_block()
                         .title(format!(
                             " {} ",
-                            truncate_name(title, area.width.saturating_sub(4) as usize)
+                            fit_name(title, area.width.saturating_sub(4) as usize)
                         ))
                         .border_style(Style::default().fg(Color::DarkGray)),
                 ),
@@ -273,6 +298,16 @@ impl App {
             used += height_at(end);
             end += 1;
         }
+        // When the window grows at the end of a listing, show earlier rows
+        // instead of leaving space below the cursor. Use whole thumbnail rows.
+        while end == entries.len() && offset > 0 {
+            let previous = height_at(offset - 1);
+            if previous > visible_height.saturating_sub(used) {
+                break;
+            }
+            offset -= 1;
+            used += previous;
+        }
         // Build text and thumbnail cells only for the visible window. Folder
         // previews may contain thousands of entries, even with many panes.
         let items: Vec<ListItem> = entries[offset..end]
@@ -300,18 +335,29 @@ impl App {
         } else {
             Color::DarkGray
         };
+        let available = area.width.saturating_sub(4) as usize;
+        let position = if active && let Some(index) = selected {
+            format!(" {}/{} ", index + 1, entries.len())
+        } else {
+            String::new()
+        };
+        let position = if position.len() + 8 <= available {
+            position
+        } else {
+            String::new()
+        };
         let mut block = self
             .styled_block()
-            .title(format!(
-                " {} ",
-                truncate_name(title, area.width.saturating_sub(4) as usize)
-            ))
+            .title(format!(" {} ", fit_name(title, available - position.len())))
             .title_style(Style::default().fg(border_color).add_modifier(if active {
                 Modifier::BOLD
             } else {
                 Modifier::empty()
             }))
             .border_style(Style::default().fg(border_color));
+        if !position.is_empty() {
+            block = block.title(Line::from(position).right_aligned());
+        }
         if let Some(status) = status {
             block = block.title_bottom(format!(
                 " {} ",
@@ -322,7 +368,10 @@ impl App {
         let list = List::new(items)
             .block(block)
             .highlight_style(if active {
-                self.highlight_style()
+                Style::default()
+                    .fg(Color::White)
+                    .bg(Color::Indexed(24))
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
                     .fg(Color::Cyan)
@@ -330,13 +379,15 @@ impl App {
             })
             .highlight_symbol(if marker_width > 0 { "› " } else { "" });
         f.render_stateful_widget(list, area, &mut state);
-        if active && entries.is_empty() {
-            let message = if self.main_listing_loading {
+        if entries.is_empty() {
+            let message = if !active {
+                "Empty folder".to_owned()
+            } else if self.main_listing_loading {
                 "Loading folder… You can keep navigating".to_owned()
             } else if let Some(error) = &self.main_listing_error {
                 format!("{}\n\nr: retry · Backspace: go back", error)
             } else {
-                "This folder is empty".to_owned()
+                "This folder is empty\n\nf new folder · u upload".to_owned()
             };
             f.render_widget(
                 Paragraph::new(message)
@@ -406,10 +457,10 @@ impl App {
         image: &std::sync::Arc<image::DynamicImage>,
     ) {
         use ratatui_image::picker::ProtocolType;
-        let mode = if !self.has_overlay()
-            && !self.show_help_sheet
-            && !(self.show_logs_overlay && area.intersects(self.logs_overlay_area.get()))
-        {
+        let covered = self.has_overlay()
+            || self.show_help_sheet
+            || (self.show_logs_overlay && area.intersects(self.logs_overlay_area.get()));
+        let mode = if !covered {
             self.configured_image_picker()
                 .filter(|picker| picker.protocol_type() != ProtocolType::Halfblocks)
                 .map(ImageMode::Native)
@@ -431,7 +482,9 @@ impl App {
     fn has_inline_thumbnail_slot(&self, entry: &Entry) -> bool {
         self.config.inline_thumbnails
             && (inline_thumbnail_url(entry).is_some()
-                || (self.config.thumbnail_placeholders && Self::has_thumbnail_slot(entry)))
+                || (self.config.thumbnail_placeholders
+                    && self.config.inline_thumbnail_size.dimensions().1 > 1
+                    && Self::has_thumbnail_slot(entry)))
     }
 
     fn browser_row_height(&self, entry: &Entry) -> u16 {
@@ -494,18 +547,18 @@ impl App {
         {
             metadata.push_str(" (cached)");
         }
-        let metadata = if metadata.is_empty() {
-            metadata
+        let metadata_width = metadata.width();
+        let reserve_metadata =
+            height == 1 && metadata_width > 0 && text_width >= metadata_width + 12;
+        let name_width = text_width.saturating_sub(if reserve_metadata {
+            metadata_width + 2
         } else {
-            format!("  {metadata}")
-        };
-        let reserve_metadata = height == 1 && text_width > metadata.len() + 6;
-        let name_width =
-            text_width.saturating_sub(if reserve_metadata { metadata.len() } else { 0 });
+            0
+        });
         let names = wrap_thumbnail_name(&entry.name, name_width, height as usize);
         let metadata_row = if reserve_metadata {
             Some(0)
-        } else if names.len() < height as usize && metadata.len() <= text_width {
+        } else if names.len() < height as usize && metadata_width <= text_width {
             Some(names.len())
         } else {
             None
@@ -550,6 +603,9 @@ impl App {
                 spans.push(Span::styled(name.clone(), Style::default().fg(color)));
             }
             if metadata_row == Some(row as usize) {
+                let taken = names.get(row as usize).map_or(0, |name| name.width());
+                let pad = text_width.saturating_sub(taken + metadata_width);
+                spans.push(Span::raw(" ".repeat(pad)));
                 spans.push(Span::styled(
                     metadata.clone(),
                     Style::default().fg(Color::DarkGray),
@@ -599,30 +655,36 @@ impl App {
 
 /// Thumbnail rows can use their image height for text instead of leaving it blank.
 fn wrap_thumbnail_name(name: &str, width: usize, max_lines: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
+    use unicode_segmentation::UnicodeSegmentation;
     if width == 0 || max_lines == 0 {
         return Vec::new();
     }
+    if max_lines == 1 {
+        return vec![fit_name(name, width)];
+    }
+    let name = crate::display::one_line(name);
     let mut lines = vec![String::new()];
     let mut line_width = 0;
-    for (index, ch) in name.char_indices() {
-        let char_width = ch.width().unwrap_or(0);
-        if line_width + char_width > width {
+    for (index, cluster) in name.grapheme_indices(true) {
+        let w = cluster.width();
+        if line_width + w > width {
             if lines.len() == max_lines {
                 let last = lines.last_mut().unwrap();
                 last.push_str(&name[index..]);
-                *last = truncate_name(last, width);
+                *last = fit_name(last, width);
                 break;
             }
-            lines.push(String::new());
-            line_width = 0;
+            if line_width > 0 {
+                lines.push(String::new());
+                line_width = 0;
+            }
         }
-        if char_width > width {
-            lines.last_mut().unwrap().push('.');
+        if w > width {
+            lines.last_mut().unwrap().push('…');
             line_width += 1;
         } else {
-            lines.last_mut().unwrap().push(ch);
-            line_width += char_width;
+            lines.last_mut().unwrap().push_str(cluster);
+            line_width += w;
         }
     }
     lines
@@ -987,20 +1049,20 @@ mod tests {
     fn auto_count_remains_stable_when_entering_long_names_and_reacts_to_resize() {
         let mut app = handdraw_fixture();
         render(&app, 180, 20);
-        assert_eq!(app.browser.hits.borrow().len(), 4);
+        assert_eq!(app.browser.hits.borrow().len(), 3);
         let po = app.current_entry().unwrap().clone();
         app.enter_directory(po);
         render(&app, 180, 20);
         assert_eq!(
             app.browser.hits.borrow().len(),
-            4,
+            3,
             "directory names must not change an established layout"
         );
         app.config.inline_thumbnail_size = InlineThumbnailSize::Large;
         render(&app, 180, 20);
         assert_eq!(
             app.browser.hits.borrow().len(),
-            4,
+            3,
             "thumbnail size shortcuts must not collapse the column layout"
         );
         render(&app, 80, 20);
@@ -1026,13 +1088,15 @@ mod tests {
         for (width, expected) in [
             (79, vec![79]),
             (80, vec![40; 2]),
-            (120, vec![40; 3]),
-            (160, vec![40; 4]),
-            (180, vec![45; 4]),
-            (200, vec![40; 5]),
-            (257, vec![51, 51, 51, 52, 52]),
-            (320, vec![64; 5]),
-            (480, vec![96; 5]),
+            (120, vec![55, 65]),
+            (155, vec![68, 87]),
+            (156, vec![49, 49, 58]),
+            (160, vec![50, 50, 60]),
+            (180, vec![55, 55, 70]),
+            (200, vec![60, 60, 80]),
+            (257, vec![74, 75, 108]),
+            (320, vec![90, 90, 140]),
+            (480, vec![130, 130, 220]),
         ] {
             assert_eq!(
                 rendered_widths(&app, width),
@@ -1042,10 +1106,75 @@ mod tests {
         }
 
         app.config.column_min_width = 100;
-        assert_eq!(rendered_widths(&app, 320), [106, 107, 107]);
+        assert_eq!(rendered_widths(&app, 320), [105, 105, 110]);
         app.config.column_min_width = 28;
         app.config.columns = ColumnCount::Fixed(8);
         assert_eq!(rendered_widths(&app, 320), [40; 8]);
+    }
+
+    #[test]
+    fn shortcuts_follow_visible_count_and_keep_selection_through_resize() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let mut app = handdraw_fixture();
+        let key = |app: &mut App, ch| {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE)
+                .unwrap();
+        };
+        let count = |app: &App, w| {
+            render(app, w, 15);
+            let hits = app.browser.hits.borrow();
+            let active = hits.iter().find(|p| p.kind == PaneKind::Active).unwrap();
+            assert_eq!(hits.iter().map(|p| p.area.width).sum::<u16>(), w);
+            assert_eq!(active.row_at(active.rows[1].top), Some(1));
+            assert_eq!(app.current_entry().unwrap().id, "po");
+            hits.len()
+        };
+        assert_eq!(count(&app, 200), 3);
+        key(&mut app, '-');
+        assert_eq!(count(&app, 200), 2);
+        key(&mut app, '+');
+        key(&mut app, '=');
+        assert_eq!(count(&app, 200), 4);
+        assert_eq!(count(&app, 60), 2);
+        assert_eq!(count(&app, 200), 4);
+        assert_eq!(count(&app, 60), 2);
+        key(&mut app, '-');
+        assert_eq!(count(&app, 60), 1);
+        assert_eq!(count(&app, 200), 1);
+        key(&mut app, '0');
+        assert_eq!(count(&app, 200), 3);
+        assert_eq!(count(&app, 80), 2);
+        assert_eq!(app.config.columns, ColumnCount::Auto);
+        assert_eq!(app.browser.column_override, None);
+        app.config.columns = ColumnCount::Fixed(5);
+        key(&mut app, '0');
+        assert_eq!(count(&app, 320), 3);
+        assert_eq!(app.config.columns, ColumnCount::Fixed(5));
+        app.input = InputMode::Rename {
+            value: String::new(),
+        };
+        for ch in "-+=0".chars() {
+            key(&mut app, ch);
+        }
+        assert!(matches!(app.input, InputMode::Rename { ref value } if value == "-+=0"));
+        assert_eq!(app.browser.column_override, Some(ColumnCount::Auto));
+    }
+
+    #[test]
+    fn auto_does_not_waste_space_on_nonexistent_previews() {
+        let mut app = fixture();
+        app.config.columns = ColumnCount::Auto;
+        app.breadcrumb.clear();
+        app.selected = app.entries.len() - 1;
+        render(&app, 300, 24);
+        assert_eq!(app.browser.hits.borrow().len(), 2);
+        app.config.show_preview = false;
+        render(&app, 300, 24);
+        assert_eq!(app.current_pane_area.get().width, 300);
+        app.config.show_preview = true;
+        app.entries.clear();
+        render(&app, 300, 24);
+        assert_eq!(app.current_pane_area.get().width, 300);
     }
 
     #[test]
@@ -1297,6 +1426,20 @@ mod tests {
         app.leave_directory();
         assert_eq!(app.current_folder_id, "pack");
         assert_eq!(app.entries[app.selected].id, "photos");
+    }
+
+    #[test]
+    fn growing_the_window_at_the_end_backfills_rows_without_moving_the_cursor() {
+        let mut app = fixture();
+        app.config.columns = ColumnCount::Fixed(1);
+        app.config.inline_thumbnails = false;
+        app.selected = app.entries.len() - 1;
+        render(&app, 50, 4);
+        assert_eq!(app.scroll_offset.get(), 3);
+        render(&app, 80, 10);
+        assert_eq!(app.scroll_offset.get(), 0);
+        assert_eq!(app.selected, 4);
+        assert_eq!(app.browser.hits.borrow()[0].rows.len(), 5);
     }
 
     #[test]

@@ -147,7 +147,6 @@ impl RenderCache {
         self.wanted.clear();
     }
 
-    #[cfg(test)]
     pub fn pending_visible(&self) -> bool {
         self.wanted.iter().any(|key| {
             self.entries

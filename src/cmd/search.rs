@@ -48,17 +48,27 @@ pub fn run(args: &[String]) -> Result<()> {
         "minimum size exceeds maximum size"
     );
     query.name = words.join(" ");
+    let loading = (!json && !cached).then(|| super::Spinner::new("Searching drive"));
     let hits = if cached {
         crate::pikpak::PikPak::new()?.cached_search(&query)?
     } else {
         super::cli_client()?.search_drive(&query, &false.into())?
     };
+    drop(loading);
     if json {
-        println!("{}", serde_json::to_string_pretty(&hits)?);
-    } else {
-        for hit in hits {
-            println!("{}\t{}\t{}", hit.id, super::format_size(hit.size), hit.path);
-        }
+        return super::print_entries_json(&hits);
     }
-    Ok(())
+    use crate::display::one_line;
+    use std::fmt::Write;
+    let mut rows = String::new();
+    for hit in hits {
+        writeln!(
+            rows,
+            "{}\t{}\t{}",
+            one_line(&hit.id),
+            super::format_size(hit.size),
+            one_line(&hit.path)
+        )?;
+    }
+    Ok(super::output::write_stdout(rows.as_bytes())?)
 }

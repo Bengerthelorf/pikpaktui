@@ -178,6 +178,9 @@ pub fn is_text_previewable(entry: &Entry) -> bool {
 
 /// ANSI colored text for CLI output, using eza-style colors.
 pub fn cli_colored(text: &str, category: FileCategory) -> String {
+    if !crate::cmd::output::stdout_color() {
+        return text.to_owned();
+    }
     let code = match category {
         FileCategory::Folder => "1;34",   // bold blue
         FileCategory::Archive => "1;31",  // bold red

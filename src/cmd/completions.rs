@@ -110,7 +110,7 @@ _pikpaktui() {
     case "$cmd" in
         ls)
             if [[ "${words[CURRENT]}" == -* ]]; then
-                compadd -- '-l' '--long' '-J' '--json' '-s' '--sort' '-r' '--reverse' '--folder-stats' '--no-folder-stats' '--tree' '--depth'
+                compadd -- '-1' '--one-per-line' '-l' '--long' '-J' '--json' '-s' '--sort' '-r' '--reverse' '--folder-stats' '--no-folder-stats' '--tree' '--depth'
             elif [[ "${words[CURRENT-1]}" == "-s" ]] || [[ "${words[CURRENT-1]}" == "--sort" ]]; then
                 compadd -- 'name' 'size' 'created' 'modified' 'content-modified' 'type' 'extension' 'none'
             else
@@ -375,7 +375,7 @@ whoami login hash update completions help version"
     case "$cmd" in
         ls)
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "-l --long -J --json -s --sort -r --reverse --folder-stats --no-folder-stats --tree --depth" -- "$cur"))
+                COMPREPLY=($(compgen -W "-1 --one-per-line -l --long -J --json -s --sort -r --reverse --folder-stats --no-folder-stats --tree --depth" -- "$cur"))
             elif [[ "$prev" == "-s" ]] || [[ "$prev" == "--sort" ]]; then
                 COMPREPLY=($(compgen -W "name size created modified content-modified type extension none" -- "$cur"))
             else
@@ -680,6 +680,7 @@ complete -c pikpaktui -n "__pikpaktui_using_command stats" -l folder-id -r -d "P
 # ls options
 complete -c pikpaktui -n "__pikpaktui_using_command ls" -l no-folder-stats -d "Disable recursive statistics for this call"
 complete -c pikpaktui -n "__pikpaktui_using_command ls" -l folder-stats -d "Include recursive folder statistics"
+complete -c pikpaktui -n "__pikpaktui_using_command ls" -s 1 -l one-per-line -d "Full names, one per line"
 complete -c pikpaktui -n "__pikpaktui_using_command ls" -s l -l long    -d "Long format"
 complete -c pikpaktui -n "__pikpaktui_using_command ls" -s J -l json    -d "JSON output"
 complete -c pikpaktui -n "__pikpaktui_using_command ls" -s s -l sort    -d "Sort by field" -a "name size created modified content-modified type extension none"
@@ -871,7 +872,7 @@ Register-ArgumentCompleter -Native -CommandName @('pikpaktui') -ScriptBlock {
                     'share','offline','star','unstar','info','link','cat','play','trash') } {
             if ($wordToComplete.StartsWith('-')) {
                 $opts = switch ($command) {
-                    'ls'       { @('-l','--long','-J','--json','-s','--sort','-r','--reverse','--folder-stats','--no-folder-stats','--tree','--depth') }
+                    'ls'       { @('-1','--one-per-line','-l','--long','-J','--json','-s','--sort','-r','--reverse','--folder-stats','--no-folder-stats','--tree','--depth') }
                     'search'   { @('--cached','--in','--type','--min-size','--max-size','--limit','-J','--json') }
                     'stats'    { @('-J','--json','--cached','--refresh','--folder-id') }
                     'mv'       { @('-t','-n','--dry-run') }

@@ -10,12 +10,13 @@ use crate::pikpak::{
     Entry, EntryKind, FolderStats, FolderStatsSession, PikPak, RootListing, UnsupportedIndex,
 };
 
-const USAGE: &str = "Usage: pikpaktui ls [-l|--long] [-J|--json] [-s|--sort=<field>] [-r|--reverse] [--folder-stats|--no-folder-stats] [--tree] [--depth=N] [path]\n\nSort fields: name, size, created, modified, content-modified, type, extension, none";
+const USAGE: &str = "Usage: pikpaktui ls [-1|--one-per-line] [-l|--long] [-J|--json] [-s|--sort=<field>] [-r|--reverse] [--folder-stats|--no-folder-stats] [--tree] [--depth=N] [path]\n\nSort fields: name, size, created, modified, content-modified, type, extension, none";
 
 #[derive(Debug, PartialEq, Eq)]
 struct LsArgs {
     path: String,
     long: bool,
+    one_per_line: bool,
     json: bool,
     folder_stats: bool,
     sort_field: SortField,
@@ -43,6 +44,7 @@ fn parse_sort_field(s: &str) -> Result<SortField> {
 fn parse_args(args: &[String], default_stats: bool) -> Result<LsArgs> {
     let mut path: Option<String> = None;
     let mut long = false;
+    let mut one_per_line = false;
     let mut json = false;
     let mut folder_stats = None;
     let mut sort_field = SortField::default();
@@ -70,6 +72,10 @@ fn parse_args(args: &[String], default_stats: bool) -> Result<LsArgs> {
 
         if !options_done {
             match arg.as_str() {
+                "-1" | "--one-per-line" => {
+                    one_per_line = true;
+                    continue;
+                }
                 "-l" | "--long" => {
                     long = true;
                     continue;
@@ -137,9 +143,18 @@ fn parse_args(args: &[String], default_stats: bool) -> Result<LsArgs> {
     if expect_depth {
         return Err(anyhow!("--depth requires a value\n{USAGE}"));
     }
-    if max_depth.is_some() {
+    if let Some(depth) = max_depth {
+        ensure!(depth > 0, "--depth requires a positive integer");
         tree = true;
     }
+    ensure!(
+        !tree || !json,
+        "--tree/--depth cannot be combined with --json"
+    );
+    ensure!(
+        !one_per_line || !(long || json || tree),
+        "--one-per-line expects a short, non-tree listing"
+    );
 
     ensure!(
         folder_stats != Some(false) || sort_field != SortField::ContentModified,
@@ -148,6 +163,7 @@ fn parse_args(args: &[String], default_stats: bool) -> Result<LsArgs> {
     Ok(LsArgs {
         path: path.unwrap_or_else(|| "/".to_string()),
         long,
+        one_per_line,
         json,
         folder_stats: folder_stats.unwrap_or(default_stats)
             || sort_field == SortField::ContentModified,
@@ -264,7 +280,13 @@ impl Listing<'_> {
         super::long_prefix(entry, bytes, stamp.unwrap_or_default())
     }
 
-    fn print_tree(&mut self, folder_id: &str, prefix: &str, depth: usize) -> Result<()> {
+    fn print_tree(
+        &mut self,
+        folder_id: &str,
+        prefix: &str,
+        depth: usize,
+        out: &mut impl std::io::Write,
+    ) -> Result<()> {
         use crate::theme;
         if self.args.max_depth.is_some_and(|max| depth > max) {
             return Ok(());
@@ -277,19 +299,20 @@ impl Listing<'_> {
             let connector = if is_last { "└── " } else { "├── " };
             let cat = theme::categorize(entry);
             let icon = theme::cli_icon(cat, self.nerd_font);
-            let name_display = format!("{}{}", icon, entry.name);
+            let name_display = format!("{}{}", icon, crate::display::one_line(&entry.name));
             let colored_name = theme::cli_colored(&name_display, cat);
 
             if self.args.long {
-                println!(
+                writeln!(
+                    out,
                     "{}{}{}{}",
                     self.long_prefix(entry, &totals),
                     prefix,
                     connector,
                     colored_name
-                );
+                )?;
             } else {
-                println!("{}{}{}", prefix, connector, colored_name);
+                writeln!(out, "{}{}{}", prefix, connector, colored_name)?;
             }
 
             if entry.kind == EntryKind::Folder {
@@ -298,7 +321,7 @@ impl Listing<'_> {
                 } else {
                     format!("{}│   ", prefix)
                 };
-                self.print_tree(&entry.id, &child_prefix, depth + 1)?;
+                self.print_tree(&entry.id, &child_prefix, depth + 1, out)?;
             }
         }
 
@@ -317,8 +340,15 @@ struct EntryWithStats<'a> {
 pub fn run(args: &[String]) -> Result<()> {
     let config = super::cli_config();
     let parsed = parse_args(args, config.cli_folder_stats)?;
-    let nerd_font = config.cli_nerd_font;
+    let nerd_font = config.cli_nerd_font && super::output::stdout_terminal();
     let client = super::cli_client()?;
+    let loading = if parsed.json || parsed.one_per_line || parsed.tree {
+        None
+    } else if parsed.folder_stats {
+        super::Spinner::new("Loading listing and folder statistics")
+    } else {
+        super::Spinner::new("Loading listing")
+    };
     let folder_id = client.resolve_path(&parsed.path)?;
 
     let mut listing = Listing {
@@ -334,11 +364,28 @@ pub fn run(args: &[String]) -> Result<()> {
         } else {
             root_label
         };
-        println!("{}", root_label);
-        return listing.print_tree(&folder_id, "", 1);
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let result = (|| {
+            writeln!(out, "{}", crate::display::one_line(root_label))?;
+            listing.print_tree(&folder_id, "", 1, &mut out)
+        })();
+        // A reader such as head can close stdout while walking the tree.
+        return match result {
+            Err(err)
+                if err
+                    .root_cause()
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) =>
+            {
+                Ok(())
+            }
+            other => other,
+        };
     }
 
     let (entries, totals) = listing.entries(&folder_id)?;
+    drop(loading);
 
     if parsed.json {
         if parsed.folder_stats {
@@ -349,25 +396,21 @@ pub fn run(args: &[String]) -> Result<()> {
                     folder_stats: totals.get(&entry.id),
                 })
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&rows)?);
-        } else {
-            super::print_entries_json(&entries);
+            return super::print_entries_json(&rows);
         }
-        return Ok(());
+        return super::print_entries_json(&entries);
     }
 
-    if entries.is_empty() {
+    if entries.is_empty() && !parsed.one_per_line && super::output::stdout_terminal() {
         println!("(empty)");
         return Ok(());
     }
 
     if parsed.long {
-        super::print_entries_with_prefix(&entries, nerd_font, |e| listing.long_prefix(e, &totals));
+        super::print_entries_with_prefix(&entries, nerd_font, |e| listing.long_prefix(e, &totals))
     } else {
-        super::print_entries_short(&entries, nerd_font);
+        super::print_entries_short(&entries, nerd_font, parsed.one_per_line)
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -387,6 +430,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -404,6 +448,7 @@ mod tests {
             LsArgs {
                 path: "/foo".to_string(),
                 long: true,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -417,6 +462,7 @@ mod tests {
             LsArgs {
                 path: "/foo".to_string(),
                 long: true,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -434,6 +480,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Size,
@@ -447,6 +494,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Created,
@@ -460,6 +508,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Extension,
@@ -477,6 +526,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Size,
@@ -490,6 +540,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -507,6 +558,7 @@ mod tests {
             LsArgs {
                 path: "/Movies".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -520,6 +572,7 @@ mod tests {
             LsArgs {
                 path: "/Movies".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -533,6 +586,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: false,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,
@@ -546,6 +600,7 @@ mod tests {
             LsArgs {
                 path: "/".to_string(),
                 long: true,
+                one_per_line: false,
                 json: false,
                 folder_stats: false,
                 sort_field: SortField::Name,

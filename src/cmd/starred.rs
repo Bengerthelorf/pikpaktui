@@ -26,19 +26,18 @@ pub fn run(args: &[String]) -> Result<()> {
     let entries = client.starred_list(limit)?;
 
     if json {
-        super::print_entries_json(&entries);
-        return Ok(());
+        return super::print_entries_json(&entries);
     }
 
-    if entries.is_empty() {
+    if entries.is_empty() && super::output::stdout_terminal() {
         println!("No starred items");
         return Ok(());
     }
 
     if long {
-        super::print_entries_long(&entries, nerd_font);
+        super::print_entries_long(&entries, nerd_font)?;
     } else {
-        super::print_entries_short(&entries, nerd_font);
+        super::print_entries_short(&entries, nerd_font, false)?;
     }
 
     Ok(())

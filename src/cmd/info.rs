@@ -1,3 +1,4 @@
+use crate::display::one_line;
 use anyhow::{Result, anyhow};
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -33,8 +34,8 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     let cat = crate::theme::categorize(&entry);
-    let colored_name = crate::theme::cli_colored(&info.name, cat);
-    println!("\x1b[36mName:\x1b[0m     {}", colored_name);
+    let colored_name = crate::theme::cli_colored(&one_line(&info.name), cat);
+    styledln!("\x1b[36mName:\x1b[0m     {}", colored_name);
 
     if let Some(kind) = &info.kind {
         let display = if kind.contains("folder") {
@@ -42,62 +43,62 @@ pub fn run(args: &[String]) -> Result<()> {
         } else {
             "file"
         };
-        println!("\x1b[36mType:\x1b[0m     {}", display);
+        styledln!("\x1b[36mType:\x1b[0m     {}", display);
     }
 
     if let Some(size) = &info.size {
         if let Ok(bytes) = size.parse::<u64>() {
-            println!(
+            styledln!(
                 "\x1b[36mSize:\x1b[0m     \x1b[1;32m{}\x1b[0m ({})",
                 super::format_size(bytes),
                 size
             );
         } else {
-            println!("\x1b[36mSize:\x1b[0m     {}", size);
+            styledln!("\x1b[36mSize:\x1b[0m     {}", one_line(size));
         }
     }
 
     if let Some(hash) = &info.hash {
-        println!("\x1b[36mHash:\x1b[0m     \x1b[2m{}\x1b[0m", hash);
+        styledln!("\x1b[36mHash:\x1b[0m     \x1b[2m{}\x1b[0m", one_line(hash));
     }
 
     if let Some(mime) = &info.mime_type {
-        println!("\x1b[36mMIME:\x1b[0m     {}", mime);
+        styledln!("\x1b[36mMIME:\x1b[0m     {}", one_line(mime));
     }
 
     if let Some(created) = &info.created_time {
         let date = super::format_date(created);
-        println!("\x1b[36mCreated:\x1b[0m  \x1b[34m{}\x1b[0m", date);
+        styledln!("\x1b[36mCreated:\x1b[0m  \x1b[34m{}\x1b[0m", date);
     }
 
     if let Some(medias) = &info.medias {
         for media in medias {
             if let Some(video) = &media.video {
                 println!();
-                println!(
+                styledln!(
                     "\x1b[36mMedia:\x1b[0m    {}",
-                    media.media_name.as_deref().unwrap_or("-")
+                    one_line(media.media_name.as_deref().unwrap_or("-"))
                 );
                 if let (Some(w), Some(h)) = (video.width, video.height) {
-                    println!("  \x1b[36mResolution:\x1b[0m {}x{}", w, h);
+                    styledln!("  \x1b[36mResolution:\x1b[0m {}x{}", w, h);
                 }
                 if let Some(dur) = video.duration {
                     let total = dur as u64;
                     let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
                     if h > 0 {
-                        println!("  \x1b[36mDuration:\x1b[0m   {}:{:02}:{:02}", h, m, s);
+                        styledln!("  \x1b[36mDuration:\x1b[0m   {}:{:02}:{:02}", h, m, s);
                     } else {
-                        println!("  \x1b[36mDuration:\x1b[0m   {}:{:02}", m, s);
+                        styledln!("  \x1b[36mDuration:\x1b[0m   {}:{:02}", m, s);
                     }
                 }
                 if let Some(br) = video.bit_rate {
-                    println!("  \x1b[36mBitrate:\x1b[0m    {} kbps", br / 1000);
+                    styledln!("  \x1b[36mBitrate:\x1b[0m    {} kbps", br / 1000);
                 }
                 if let Some(vc) = &video.video_codec {
-                    println!("  \x1b[36mVideo:\x1b[0m      {}", vc);
+                    styledln!("  \x1b[36mVideo:\x1b[0m      {}", vc);
                 }
                 if let Some(ac) = &video.audio_codec {
-                    println!("  \x1b[36mAudio:\x1b[0m      {}", ac);
+                    styledln!("  \x1b[36mAudio:\x1b[0m      {}", ac);
                 }
             }
         }

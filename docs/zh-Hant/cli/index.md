@@ -8,6 +8,11 @@ locale: zh-Hant
 
 pikpaktui 提供 CLI 子指令，適合腳本與自動化。雲端操作需要有效工作階段，可使用 `pikpaktui login` 或 TUI 登入。`hash` 完全離線執行；說明、補全與自動更新無需 PikPak 工作階段。
 
+`pikpaktui -h` 顯示精簡指令清單，`pikpaktui --help` 顯示各指令的用途。
+`pikpaktui help ls` 和 `pikpaktui ls --help` 均可離線檢視範例。
+重新導向檔案清單時會自動去掉顏色和圖示。在終端機中可用 `NO_COLOR=1` 關閉顏色。
+`ls -1` 每行輸出一個檔名。若需保留檔名中的控制字元，請用 `ls -J`。
+
 ## 指令分組
 
 ### 檔案管理

@@ -7,6 +7,7 @@ pub(crate) mod download;
 mod download_plan;
 mod download_view;
 mod draw;
+mod find;
 mod folder_stats;
 mod handler;
 mod image_render;
@@ -72,6 +73,45 @@ fn restore_terminal() {
         DisableMouseCapture,
         event::DisableBracketedPaste
     );
+}
+
+/// A capability query reads stdin. In a detached tmux pane there is no
+/// terminal to answer it, and a timed-out reader can steal the first key.
+/// Respect disabled passthrough rather than enabling it behind the user's back.
+fn probe_images(config: &TuiConfig) -> bool {
+    if config.current_image_protocol() != crate::config::ImageProtocol::Auto {
+        return true;
+    }
+    if std::env::var("TERM_PROGRAM").as_deref() == Ok("Apple_Terminal")
+        || matches!(
+            std::env::var("TERM").as_deref(),
+            Ok("dumb" | "linux" | "unknown")
+        )
+    {
+        return false;
+    }
+    if let Ok(pane) = std::env::var("TMUX_PANE") {
+        return std::process::Command::new("tmux")
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                &pane,
+                "#{session_attached} #{allow-passthrough}",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .trim()
+                        .split_once(' ')
+                        .is_some_and(|(attached, passthrough)| {
+                            attached != "0" && matches!(passthrough, "on" | "all")
+                        })
+            });
+    }
+    true
 }
 
 fn run_terminal(mut app: App) -> Result<()> {
@@ -163,6 +203,21 @@ const NORMAL_ACTIONS: &[ActionItem] = &[
         key: KeyCode::Char('p'),
         shortcut: "p",
         label: "Preview selected file",
+    },
+    ActionItem {
+        key: KeyCode::Char('-'),
+        shortcut: "-",
+        label: "Fewer browser columns",
+    },
+    ActionItem {
+        key: KeyCode::Char('+'),
+        shortcut: "+ / =",
+        label: "More browser columns",
+    },
+    ActionItem {
+        key: KeyCode::Char('0'),
+        shortcut: "0",
+        label: "Automatic browser columns",
     },
     ActionItem {
         key: KeyCode::Char('v'),
@@ -410,6 +465,7 @@ enum InputMode {
         logging_in: bool,
     },
     Normal,
+    Find(find::Find),
     ActionMenu {
         selected: usize,
     },
@@ -600,7 +656,6 @@ struct App {
     preview_target_name: Option<String>,
     show_logs_overlay: bool,
     last_cursor_move: Instant,
-    pending_preview_fetch: bool,
     cart: Vec<Entry>,
     cart_ids: HashSet<String>,
     cart_mutation_in_flight: bool,
@@ -691,7 +746,6 @@ impl App {
             preview_target_name: None,
             show_logs_overlay: false,
             last_cursor_move: Instant::now(),
-            pending_preview_fetch: false,
             cart: Vec::new(),
             cart_ids: HashSet::new(),
             cart_mutation_in_flight: false,
@@ -733,7 +787,6 @@ impl App {
             image_render_cache: RefCell::default(),
         };
         app.refresh();
-        app.fetch_quota();
         app.check_for_update_async();
         app
     }
@@ -799,7 +852,6 @@ impl App {
             preview_target_name: None,
             show_logs_overlay: false,
             last_cursor_move: Instant::now(),
-            pending_preview_fetch: false,
             cart: Vec::new(),
             cart_ids: HashSet::new(),
             cart_mutation_in_flight: false,
@@ -877,30 +929,57 @@ impl App {
         // Query the terminal's image protocol and font size ONCE, before the
         // input loop. Doing it during draw reads stdin every frame and steals
         // keypresses — a race with event::read().
-        self.image_picker = ratatui_image::picker::Picker::from_query_stdio().ok();
+        if probe_images(&self.config) {
+            self.image_picker = ratatui_image::picker::Picker::from_query_stdio().ok();
+        }
 
+        let tmux = std::env::var_os("TMUX").is_some();
+        let mut redraw = true;
+        let mut wait_for_cursor = false;
         let mut bracketed_paste = false;
         loop {
             if self.last_blink.elapsed() >= Duration::from_millis(500) {
                 self.cursor_visible = !self.cursor_visible;
                 self.last_blink = Instant::now();
+                redraw |= matches!(self.input, InputMode::Find(_));
             }
             if self.last_spinner.elapsed() >= Duration::from_millis(80) {
                 self.spinner_idx = (self.spinner_idx + 1) % SPINNER_FRAMES.len();
                 self.last_spinner = Instant::now();
             }
-            self.poll_results();
+            redraw |= self.poll_results();
             self.schedule_offline_refresh();
-
-            terminal.draw(|f| self.draw(f))?;
-            self.schedule_browser_loads();
+            if self
+                .status_message
+                .as_ref()
+                .is_some_and(|s| s.expires_at < Instant::now())
+            {
+                self.status_message = None;
+                redraw = true;
+            }
+            // Keep polling workers, but leave the screen alone when the
+            // browser is idle. A settled cursor triggers one preview pass.
+            if redraw || self.browser_animating() || (wait_for_cursor && self.cursor_settled()) {
+                terminal.draw(|f| {
+                    self.draw(f);
+                    if tmux {
+                        draw::protect_tmux_emoji_cells(f.buffer_mut());
+                    }
+                })?;
+                wait_for_cursor = !self.cursor_settled();
+                self.schedule_browser_loads();
+                redraw = false;
+            }
 
             // Consume a bounded burst before redrawing. Rendering every single
             // repeat/wheel event made queued input lag behind image encoding.
             let mut input_started = Instant::now();
             let mut quit = false;
             for index in 0..64 {
-                let want_paste = matches!(self.input, InputMode::OfflineInput { .. });
+                let want_paste = matches!(
+                    self.input,
+                    InputMode::OfflineInput { .. } | InputMode::Find(_)
+                );
                 if want_paste != bracketed_paste {
                     if want_paste {
                         execute!(io::stdout(), event::EnableBracketedPaste)?;
@@ -920,8 +999,16 @@ impl App {
                     input_started = Instant::now();
                 }
                 match event::read()? {
+                    Event::Resize(..) => {
+                        // draw() re-reads the actual size. Refresh hit boxes
+                        // before accepting a mouse click in the new layout.
+                        redraw = true;
+                        break;
+                    }
                     Event::Paste(text) => {
-                        if let InputMode::OfflineInput { value } = &mut self.input {
+                        if let InputMode::OfflineInput { value }
+                        | InputMode::Find(find::Find { query: value, .. }) = &mut self.input
+                        {
                             let mut pos = self.text_cursor.min(value.len());
                             while !value.is_char_boundary(pos) {
                                 pos -= 1;
@@ -933,12 +1020,15 @@ impl App {
                                 .collect();
                             value.insert_str(pos, &flat);
                             self.text_cursor = pos + flat.len();
+                            self.refresh_find();
+                            redraw = true;
                         }
                     }
                     Event::Key(key) => {
                         if key.kind != KeyEventKind::Press {
                             continue;
                         }
+                        redraw = true;
                         self.cursor_visible = true;
                         self.last_blink = Instant::now();
                         if self.handle_key(key.code, key.modifiers)? {
@@ -946,9 +1036,11 @@ impl App {
                             break;
                         }
                     }
-                    Event::Mouse(mouse) => {
+                    Event::Mouse(mouse) if mouse.kind != event::MouseEventKind::Moved => {
+                        redraw = true;
                         self.handle_mouse(mouse);
                     }
+                    Event::FocusGained => redraw = true,
                     _ => {}
                 }
                 if input_started.elapsed() >= Duration::from_millis(8) {
@@ -963,7 +1055,8 @@ impl App {
         Ok(())
     }
 
-    fn poll_results(&mut self) {
+    fn poll_results(&mut self) -> bool {
+        let mut changed = false;
         if let InputMode::Archive(page) = &mut self.input {
             page.poll(&self.client);
         }
@@ -983,6 +1076,7 @@ impl App {
             let Ok(result) = self.result_rx.try_recv() else {
                 break;
             };
+            changed = true;
             match result {
                 OpResult::IncomingSaved(result) => match result {
                     Ok(msg) => {
@@ -1035,8 +1129,9 @@ impl App {
                     self.selected = prev_id
                         .and_then(|id| self.entries.iter().position(|e| e.id == id))
                         .unwrap_or_else(|| self.selected.min(self.entries.len().saturating_sub(1)));
+                    self.refresh_find();
                     self.cache_main_directory();
-                    self.push_log(format!("Refreshed {}", self.current_path_display()));
+                    self.record_log(format!("Refreshed {}", self.current_path_display()));
                     self.on_cursor_move();
                 }
                 OpResult::Ls(request_id, requested_folder_id, Err(e)) => {
@@ -1617,8 +1712,10 @@ impl App {
 
         if self.folder_stats.take_due_sort() {
             self.resort_folder_stats();
+            changed = true;
         }
         let logs = self.download_state.poll(&self.client);
+        changed |= !logs.is_empty();
         for msg in logs {
             self.push_log(msg);
         }
@@ -1634,6 +1731,7 @@ impl App {
             self.network_stats.update(current_speed);
             self.last_network_update = Instant::now();
         }
+        changed
     }
 
     /// Log in on a worker thread so the "Logging in..." frame actually
@@ -1701,6 +1799,9 @@ impl App {
         }
         self.client
             .set_thumbnail_size(config.thumbnail_size.as_api_str());
+        if self.config.columns != config.columns {
+            self.browser.column_override = None;
+        }
         self.config = config;
         if sort_changed {
             self.resort_entries();
@@ -1743,6 +1844,10 @@ impl App {
             kind,
             expires_at: Instant::now() + Duration::from_secs(4),
         });
+        self.record_log(msg);
+    }
+
+    fn record_log(&mut self, msg: String) {
         self.logs.push_back(msg);
         if self.logs.len() > 500 {
             self.logs.pop_front();
@@ -1950,7 +2055,6 @@ impl App {
         self.preview_target_id = None;
         self.preview_target_name = None;
         self.preview_request = None;
-        self.pending_preview_fetch = false;
         self.preview_scroll = 0;
     }
 
@@ -1971,9 +2075,6 @@ impl App {
                     self.preview_state = PreviewState::Empty;
                     self.preview_target_id = Some(entry.id.clone());
                 }
-            }
-            if self.config.lazy_preview {
-                self.pending_preview_fetch = true;
             }
         } else {
             self.clear_preview();
@@ -2086,6 +2187,7 @@ impl App {
             &mut self.selected,
             &self.config,
         );
+        self.refresh_find();
         if let Some(snapshot) = self.browser.directories.get_mut(&self.current_folder_id) {
             self.folder_stats.sort_preserving_selection(
                 &mut snapshot.entries,
@@ -2107,6 +2209,7 @@ impl App {
             &self.config,
         );
         self.browser.resort(&self.folder_stats, &self.config);
+        self.refresh_find();
         self.on_cursor_move();
         let arrow = if self.config.sort_reverse {
             "\u{2193}"
@@ -2795,14 +2898,19 @@ fn handle_text_input(
             .unwrap_or(text.len())
     };
 
+    let code = match code {
+        KeyCode::Char('a') if modifiers.contains(KeyModifiers::CONTROL) => KeyCode::Home,
+        KeyCode::Char('e') if modifiers.contains(KeyModifiers::CONTROL) => KeyCode::End,
+        other => other,
+    };
     match code {
         KeyCode::Esc => Some(false),
         KeyCode::Enter => Some(true),
-        KeyCode::Home | KeyCode::Char('a') if modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Home => {
             *cursor = 0;
             None
         }
-        KeyCode::End | KeyCode::Char('e') if modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::End => {
             *cursor = value.len();
             None
         }

@@ -41,8 +41,8 @@ show_help_bar = true        # 底部快捷鍵提示列
 quota_bar_style = "bar"     # "bar"（視覺化進度條）| "percent"（百分比數字）
 
 # 檔案瀏覽
-columns = "auto"           # "auto" 或正整數（4、5、6……）
-column_min_width = 28       # 最小欄寬，單位為終端機字元格，至少 16
+columns = "auto"           # "auto"（最多三欄）或固定欄數（正整數）
+column_min_width = 28       # 每欄最小字元格數，固定模式下限 16，自動模式下限 40
 inline_thumbnails = true   # 檔名前的小縮圖；v 開關
 inline_thumbnail_size = "tiny"  # "tiny" | "small" | "medium" | "large"；[ / ] 調整
 thumbnail_placeholders = true  # 等待或不可用時保留灰色圖片佔位卡

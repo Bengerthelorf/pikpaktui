@@ -1,7 +1,12 @@
+use crate::display::one_line;
 use crate::pikpak::{EntryKind, GcidMismatch, Verification};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, sync::Mutex};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 fn destination_path(
     output: Option<&str>,
@@ -73,6 +78,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--" => {
+                paths.extend(iter.map(String::as_str));
+                break;
+            }
             "--verify" => verify = true,
             "-J" | "--json" => json_output = true,
             "-n" | "--dry-run" => dry_run = true,
@@ -89,6 +98,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
             }
             "-o" | "--output" => {
+                anyhow::ensure!(output.is_none(), "only one -o output is allowed");
                 output = Some(
                     iter.next()
                         .ok_or_else(|| anyhow!("-o requires an output path"))?
@@ -96,6 +106,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 );
             }
             "-t" => {
+                anyhow::ensure!(target_dir.is_none(), "only one -t destination is allowed");
                 target_dir = Some(
                     iter.next()
                         .ok_or_else(|| anyhow!("-t requires a directory path"))?
@@ -148,11 +159,14 @@ pub fn run(args: &[String]) -> Result<()> {
                     match result {
                         Ok((bytes, verify)) => println!(
                             "Downloaded '{}' ({}){}",
-                            dest.display(),
+                            one_line(&dest.to_string_lossy()),
                             super::format_size(bytes),
                             verify.suffix()
                         ),
-                        Err(e) => eprintln!("Download failed '{}': {e:#}", dest.display()),
+                        Err(e) => eprintln!(
+                            "Download failed '{}': {e:#}",
+                            one_line(&dest.to_string_lossy())
+                        ),
                     }
                 }
             };
@@ -172,22 +186,28 @@ pub fn run(args: &[String]) -> Result<()> {
                 } else {
                     println!(
                         "[dry-run] Would download '{}' -> '{}'",
-                        name,
-                        dest.display()
+                        one_line(&name),
+                        one_line(&dest.to_string_lossy())
                     );
                 }
                 return Ok(0);
             }
             if entry.kind == EntryKind::Folder {
                 if !json_output {
-                    println!("Downloading folder '{}' -> '{}'", name, dest.display());
+                    println!(
+                        "Downloading folder '{}' -> '{}'",
+                        one_line(&name),
+                        one_line(&dest.to_string_lossy())
+                    );
                 }
                 match client.download_directory(&entry.id, &dest, jobs, verify, &report) {
                     Ok((ok, failed)) => {
                         if !json_output {
                             println!(
                                 "Folder '{}' done: {} file(s) ok, {} failed",
-                                name, ok, failed
+                                one_line(&name),
+                                ok,
+                                failed
                             );
                         }
                         Ok(failed)
@@ -198,10 +218,25 @@ pub fn run(args: &[String]) -> Result<()> {
                     }
                 }
             } else {
-                if !json_output {
+                let control = Arc::new(crate::pikpak::DownloadControl::default());
+                let live = if json_output {
+                    None
+                } else {
+                    let monitor = Arc::clone(&control);
+                    super::progress::LiveLine::transfer(name.clone(), move || {
+                        let (bytes, total) = monitor.progress();
+                        let stage = if total > 0 && bytes >= total {
+                            "Finalizing"
+                        } else {
+                            "Downloading"
+                        };
+                        (stage.into(), bytes, total)
+                    })
+                };
+                if live.is_none() && !json_output {
                     eprintln!(
                         "{} ({}) downloading...",
-                        name,
+                        one_line(&name),
                         super::format_size(entry.size)
                     );
                 }
@@ -211,8 +246,9 @@ pub fn run(args: &[String]) -> Result<()> {
                     {
                         std::fs::create_dir_all(parent)?;
                     }
-                    client.download_file(&entry.id, &dest, verify)
+                    client.download_file(&entry.id, &dest, verify, &control)
                 })();
+                drop(live);
                 let failed = usize::from(result.is_err());
                 report(&entry.id, &dest, EntryKind::File, result);
                 Ok(failed)
@@ -227,7 +263,7 @@ pub fn run(args: &[String]) -> Result<()> {
                         .unwrap_or_else(|e| e.into_inner())
                         .push(json!({"source":path,"status":"failed","error":format!("{e:#}")}));
                 } else {
-                    eprintln!("Download failed '{path}': {e:#}");
+                    eprintln!("Download failed '{}': {e:#}", one_line(path));
                 }
             }
         }

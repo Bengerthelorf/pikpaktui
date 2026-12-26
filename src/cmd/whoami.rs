@@ -4,7 +4,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "-J" || a == "--json");
 
     let client = super::cli_client()?;
-    let spinner = super::Spinner::new("Fetching account info...");
+    let spinner = (!json).then(|| super::Spinner::new("Fetching account info..."));
     let me = client.user_info()?;
     drop(spinner);
 

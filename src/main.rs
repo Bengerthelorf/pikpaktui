@@ -1,5 +1,6 @@
 mod cmd;
 mod config;
+mod display;
 pub mod pikpak;
 mod player;
 mod theme;
@@ -27,7 +28,10 @@ fn entry() -> Result<()> {
     }
 
     // These commands accept names such as `--help` after the option separator.
-    let help_args = if matches!(args[0].as_str(), "hash" | "stats" | "search") {
+    let help_args = if matches!(
+        args[0].as_str(),
+        "hash" | "stats" | "search" | "ls" | "download" | "upload"
+    ) {
         args[1..]
             .split(|arg| arg == "--")
             .next()
@@ -45,14 +49,19 @@ fn entry() -> Result<()> {
         return cmd::print_command_help(&args[0]);
     }
 
+    // Help and version queries work offline, including in shell scripts.
+    match args[0].as_str() {
+        "--version" | "-V" | "version" => {
+            println!("pikpaktui {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "help" if args.len() == 2 => return cmd::print_command_help(&args[1]),
+        "--help" | "-h" | "help" => return cmd::help::run(args[0] == "-h"),
+        _ => {}
+    }
     let update_rx = cli_update_check(&args);
 
     let result = match args[0].as_str() {
-        "--version" | "-V" | "version" => {
-            println!("pikpaktui {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        "--help" | "-h" | "help" => cmd::help::run(),
         "ls" => cmd::ls::run(&args[1..]),
         "stats" => cmd::stats::run(&args[1..]),
         "mv" => cmd::mv::run(&args[1..]),
@@ -94,11 +103,15 @@ fn entry() -> Result<()> {
     if let Some(rx) = update_rx
         && let Ok(Some(version)) = rx.try_recv()
     {
-        eprintln!(
-            "\x1b[33m↑ Update available: v{} → v{} (run `pikpaktui update`)\x1b[0m",
-            env!("CARGO_PKG_VERSION"),
-            version
+        let msg = format!(
+            "↑ Update available: v{} → v{version} (run `pikpaktui update`)",
+            env!("CARGO_PKG_VERSION")
         );
+        if cmd::output::stderr_color() {
+            eprintln!("\x1b[33m{msg}\x1b[0m");
+        } else {
+            eprintln!("{msg}");
+        }
     }
 
     result
@@ -118,7 +131,11 @@ fn cli_update_check(args: &[String]) -> Option<mpsc::Receiver<Option<String>>> {
             .any(|arg| arg == "--cached");
     let player_hook = matches!(args, [cmd, action, ..]
         if cmd == "events" && matches!(action.as_str(), "owner" | "progress" | "report"));
-    if skip || cached_read || player_hook {
+    let machine_output = args[1..]
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| matches!(arg.as_str(), "-J" | "--json"));
+    if skip || cached_read || player_hook || machine_output {
         return None;
     }
 

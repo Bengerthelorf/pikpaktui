@@ -38,7 +38,6 @@ pub(crate) use upload::{UploadControl, pikpak_hash};
 use auth::{CaptchaInitResponse, SigninResponse};
 #[cfg(pikpak_android_jni)]
 mod mobile_session;
-#[cfg(pikpak_android_jni)]
 pub(crate) use download::DownloadControl;
 #[cfg(not(pikpak_android_jni))]
 pub(crate) use download::GcidMismatch;

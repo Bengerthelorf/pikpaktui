@@ -30,7 +30,6 @@ impl DownloadControl {
         self.stop.send_replace(true);
     }
 
-    #[cfg(pikpak_android_jni)]
     pub(crate) fn progress(&self) -> (u64, u64) {
         (
             self.bytes.load(Ordering::Relaxed),
@@ -414,13 +413,14 @@ impl PikPak {
         file_id: &str,
         dest: &Path,
         verify: bool,
+        progress: &DownloadControl,
     ) -> Result<(u64, Verification)> {
         self.download_to_inner(
             file_id,
             dest,
             DEFAULT_DOWNLOAD_CONNECTIONS,
             DEFAULT_DOWNLOAD_CHUNK_SIZE,
-            None,
+            Some(progress),
             verify,
         )
     }
@@ -455,7 +455,9 @@ impl PikPak {
         let local_control = DownloadControl::default();
         let connections = connections.clamp(1, DEFAULT_DOWNLOAD_CONNECTIONS);
         let chunk_size = chunk_size.min(DEFAULT_DOWNLOAD_CHUNK_SIZE);
-        let controlled = control.is_some();
+        // Desktop uses the same counters for display only. Keep its range
+        // strategy unchanged, including when stdout is a pipe.
+        let controlled = cfg!(pikpak_android_jni) && control.is_some();
         let control = control.unwrap_or(&local_control);
         control.check()?;
         let info = self.file_info(file_id)?;

@@ -358,3 +358,56 @@ fn filename_search_returns_stable_ids_and_paths_across_moves_and_trash() {
     ));
     assert_eq!(removed, json!([]));
 }
+
+#[test]
+fn redirected_listings_preserve_full_names_and_isolate_terminal_controls_from_json() {
+    let fx = Fixture::new();
+    fx.configure("cli_nerd_font=true\n");
+    let name = format!("{}旅行🎞️\n\x1b[31m.doc", "文档".repeat(80));
+    let root = json!({"files":[{"id":"abc","name":name,"kind":"drive#file","size":9}]});
+    let replies = [("root", root)];
+    for flag in [
+        &["ls"][..],
+        &["ls", "-1"],
+        &["ls", "--one-per-line"],
+        &["ls", "-l"],
+        &["ls", "--tree"],
+    ] {
+        let out = fx.run(flag, &replies);
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains('\x1b'));
+        let safe = name.replace(['\n', '\x1b'], "�");
+        assert!(text.contains(&safe), "{text:?}");
+        if flag.len() == 1 || matches!(flag[1], "-1" | "--one-per-line") {
+            assert_eq!(text, format!("{safe}\n"));
+        }
+    }
+    let raw = data(fx.run(&["ls", "-J"], &replies));
+    assert_eq!(raw[0]["name"], name);
+    let empty = fx.run(&["ls", "-1"], &[("root", json!({"files":[]}))]);
+    assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
+}
+
+#[test]
+fn help_and_invalid_argument_combinations_never_need_a_drive_request() {
+    let fx = Fixture::new();
+    let direct = fx.run(&["ls", "--help"], &[]);
+    let other = fx.run(&["help", "ls"], &[]);
+    assert!(direct.status.success() && other.status.success());
+    assert_eq!(direct.stdout, other.stdout);
+    let text = String::from_utf8(direct.stdout).unwrap();
+    assert!(text.contains("--one-per-line") && !text.contains('\x1b'));
+    for (args, message) in [
+        (&["ls", "--tree", "-J"][..], "cannot be combined"),
+        (&["ls", "--depth=0"], "positive integer"),
+        (&["ls", "-l", "-1"], "short, non-tree"),
+        (&["download", "-o", "a", "-o", "b", "file"], "only one -o"),
+        (&["download", "-t", "a", "-t", "b", "file"], "only one -t"),
+        (&["upload", "one", "two", "three"], "too many arguments"),
+        (&["upload", "-t", "a", "-t", "b", "file"], "only one -t"),
+    ] {
+        failure(fx.run(args, &[]), message);
+    }
+}

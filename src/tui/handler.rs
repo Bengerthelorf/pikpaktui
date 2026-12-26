@@ -213,6 +213,10 @@ impl App {
                 self.text_cursor = usize::MAX;
                 self.handle_normal_key(code, modifiers)
             }
+            InputMode::Find(find) => {
+                find.key(self, code, modifiers);
+                Ok(false)
+            }
             InputMode::ActionMenu { mut selected } => {
                 match code {
                     KeyCode::Esc | KeyCode::Char('?') => {}
@@ -799,10 +803,17 @@ impl App {
                             let _ =
                                 tx.send(OpResult::PlayInfo(request, client.player_file_info(&eid)));
                         });
+                    } else if code == KeyCode::Enter {
+                        self.open_entry_preview(entry);
                     }
                 }
             }
             KeyCode::Backspace | KeyCode::Left => self.leave_directory(),
+            KeyCode::Char(key @ ('-' | '+' | '=' | '0'))
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.adjust_columns(key);
+            }
             KeyCode::Char('v') => {
                 self.config.inline_thumbnails = !self.config.inline_thumbnails;
                 self.save_browser_shortcut();
@@ -847,6 +858,9 @@ impl App {
                 } else if self.current_entry().is_some() {
                     self.input = InputMode::ConfirmDelete;
                 }
+            }
+            KeyCode::Char('f') if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.input = InputMode::Find(super::find::Find::new(self));
             }
             KeyCode::Char('f') => {
                 self.input = InputMode::Mkdir {
@@ -978,26 +992,13 @@ impl App {
                 }
             }
             KeyCode::Char('p') => {
-                if let Some(entry) = self.current_entry().cloned() {
-                    if self.config.show_preview {
-                        self.fetch_preview_for_selected();
-                    } else if entry.kind == EntryKind::File && theme::is_text_previewable(&entry) {
-                        self.input = InputMode::InfoLoading;
-                        self.loading = true;
-                        self.loading_label = Some("Loading preview...".into());
-                        let client = Arc::clone(&self.client);
-                        let tx = self.result_tx.clone();
-                        let eid = entry.id.clone();
-                        let request =
-                            self.begin_modal_request(AsyncRequestKind::FilePreview, eid.clone());
-                        let max_bytes = self.config.preview_max_size;
-                        std::thread::spawn(move || {
-                            let _ = tx.send(OpResult::PreviewText(
-                                request,
-                                super::prepare_text_preview(&client, &eid, max_bytes),
-                            ));
-                        });
-                    }
+                let area = self.preview_pane_area.get();
+                let hidden = area.is_empty()
+                    || (self.show_logs_overlay && area.intersects(self.logs_overlay_area.get()));
+                if self.config.show_preview && !hidden {
+                    self.fetch_preview_for_selected();
+                } else if let Some(entry) = self.current_entry().cloned() {
+                    self.open_entry_preview(entry);
                 }
             }
             KeyCode::Char(',') => {
@@ -1919,6 +1920,42 @@ impl App {
         }
     }
 
+    fn open_entry_preview(&mut self, entry: Entry) {
+        if entry.kind == EntryKind::Folder {
+            self.open_folder_info_popup(entry);
+        } else if !theme::is_text_previewable(&entry) {
+            self.open_info_popup(entry);
+        } else if let PreviewState::FileTextPreview {
+            name,
+            lines,
+            truncated,
+            ..
+        } = self.file_preview_state_for_entry(&entry)
+        {
+            self.input = InputMode::TextPreviewView {
+                name: name.clone(),
+                lines: lines.clone(),
+                truncated: *truncated,
+                scroll: 0,
+            };
+        } else {
+            self.input = InputMode::InfoLoading;
+            self.loading = true;
+            self.loading_label = Some("Loading preview...".into());
+            let client = Arc::clone(&self.client);
+            let tx = self.result_tx.clone();
+            let eid = entry.id.clone();
+            let request = self.begin_modal_request(AsyncRequestKind::FilePreview, eid.clone());
+            let max_bytes = self.config.preview_max_size;
+            std::thread::spawn(move || {
+                let _ = tx.send(OpResult::PreviewText(
+                    request,
+                    super::prepare_text_preview(&client, &eid, max_bytes),
+                ));
+            });
+        }
+    }
+
     pub(super) fn open_info_popup(&mut self, entry: Entry) {
         self.input = InputMode::InfoLoading;
         self.loading = true;
@@ -1938,6 +1975,16 @@ impl App {
     }
 
     fn open_folder_info_popup(&mut self, entry: Entry) {
+        // A resize can hide an already loaded preview. Reuse it only if
+        // a refresh or mutation hasn't invalidated the directory.
+        if let Some(entries) = self.browser.current_listing(&entry.id) {
+            self.preview_target_id = Some(entry.id);
+            self.input = InputMode::InfoFolderView {
+                name: entry.name,
+                entries: entries.to_vec(),
+            };
+            return;
+        }
         self.input = InputMode::InfoLoading;
         self.loading = true;
         self.loading_label = Some("Loading folder...".into());

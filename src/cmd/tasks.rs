@@ -33,7 +33,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
             let phases = crate::pikpak::OFFLINE_TASK_PHASES;
 
-            let spinner = super::Spinner::new("Fetching tasks...");
+            let spinner = (!json).then(|| super::Spinner::new("Fetching tasks..."));
             let resp = client.offline_list(limit, phases)?;
             drop(spinner);
 
@@ -84,9 +84,9 @@ pub fn run(args: &[String]) -> Result<()> {
                         .unwrap_or_default();
                     // Show the full id: `tasks retry`/`delete` take it verbatim,
                     // so a truncated id wouldn't round-trip.
-                    let id = t.id.clone();
+                    let id = crate::display::one_line(&t.id).into_owned();
                     let last = if t.phase == "PHASE_TYPE_ERROR" {
-                        t.message.as_deref().unwrap_or("").to_string()
+                        crate::display::one_line(t.message.as_deref().unwrap_or("")).into_owned()
                     } else {
                         super::format_date(t.created_time.as_deref().unwrap_or(""))
                     };
@@ -113,7 +113,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 .map(|r| r.progress.len())
                 .max()
                 .unwrap_or(0)
-                .max(4);
+                .max("PROGRESS".len());
             let w_size = rows.iter().map(|r| r.size.len()).max().unwrap_or(4).max(4);
             let w_id = rows.iter().map(|r| r.id.len()).max().unwrap_or(2).max(2);
             let w_last = rows
@@ -123,21 +123,37 @@ pub fn run(args: &[String]) -> Result<()> {
                 .unwrap_or(7)
                 .max(7);
 
-            let term_width = crossterm::terminal::size()
-                .map(|(w, _)| w as usize)
-                .unwrap_or(120);
+            let term_width = super::output::table_width();
             let fixed = 8 + w_prog + 2 + w_size + 2 + w_id + 2 + w_last + 8;
+            if super::output::stdout_terminal() && term_width < fixed + 12 {
+                for r in &rows {
+                    let label = format!("{} {}", r.icon, r.progress);
+                    let label = label.trim_end();
+                    let name = crate::display::fit_name(
+                        &r.name,
+                        term_width.saturating_sub(label.width() + 2),
+                    );
+                    styledln!("\x1b[{}m{label}\x1b[0m  {name}", r.color);
+                    styledln!("  \x1b[2m{}  {}\x1b[0m", r.size, r.last);
+                    // Keep the identifier intact for retry/delete.
+                    println!("  ID  {}", r.id);
+                }
+                return Ok(());
+            }
             let w_name = w_name.min(term_width.saturating_sub(fixed).max(12));
 
-            println!(
+            styledln!(
                 "\x1b[2mSTATUS  {:<w_prog$}  {:<w_name$}  {:>w_size$}  {:>w_id$}  CREATED\x1b[0m",
-                "PROGRESS", "NAME", "SIZE", "ID",
+                "PROGRESS",
+                "NAME",
+                "SIZE",
+                "ID",
             );
 
             for r in &rows {
-                let name = super::truncate(&r.name, w_name);
-                println!(
-                    "\x1b[{color}m{icon}\x1b[0m       {:<w_prog$}  {:<w_name$}  {:>w_size$}  {:>w_id$}  {}",
+                let name = super::output::cell(&r.name, w_name);
+                styledln!(
+                    "\x1b[{color}m{icon}\x1b[0m       {:<w_prog$}  {}  {:>w_size$}  {:>w_id$}  {}",
                     r.progress,
                     name,
                     r.size,
@@ -217,7 +233,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 .find(|a| !a.starts_with('-'))
                 .ok_or_else(|| anyhow::anyhow!("Usage: pikpaktui tasks show [-J] <task_id>"))?;
 
-            let spinner = super::Spinner::new("Polling task...");
+            let spinner = (!json).then(|| super::Spinner::new("Polling task..."));
             let task = client.offline_task(task_id)?;
             drop(spinner);
 

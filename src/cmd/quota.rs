@@ -5,7 +5,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let client = super::cli_client()?;
 
-    let spinner = super::Spinner::new("Fetching quota...");
+    let spinner = (!json).then(|| super::Spinner::new("Fetching quota..."));
     let quota = client.quota()?;
     let tq = client.transfer_quota().ok();
     drop(spinner);
@@ -75,32 +75,32 @@ pub fn run(args: &[String]) -> Result<()> {
             .parse()
             .unwrap_or(0);
 
-        println!("\x1b[1mStorage\x1b[0m");
-        println!(
+        styledln!("\x1b[1mStorage\x1b[0m");
+        styledln!(
             "  \x1b[36mQuota:\x1b[0m     {}",
             super::format_size(limit_n)
         );
         if limit_n > 0 {
             let pct = (usage_n as f64 / limit_n as f64 * 100.0) as u64;
             let bar = usage_bar(pct, 20);
-            println!(
+            styledln!(
                 "  \x1b[36mUsed:\x1b[0m      {}  {} {:>3}%",
                 super::format_size(usage_n),
                 bar,
                 pct
             );
         } else {
-            println!(
+            styledln!(
                 "  \x1b[36mUsed:\x1b[0m      {}",
                 super::format_size(usage_n)
             );
         }
-        println!(
+        styledln!(
             "  \x1b[36mTrash:\x1b[0m     {}",
             super::format_size(trash_n)
         );
         if limit_n > 0 {
-            println!(
+            styledln!(
                 "  \x1b[36mFree:\x1b[0m      {}",
                 super::format_size(limit_n.saturating_sub(usage_n))
             );
@@ -110,16 +110,16 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     if let Some(base) = tq.and_then(|t| t.base) {
-        println!("\x1b[1mBandwidth\x1b[0m");
+        styledln!("\x1b[1mBandwidth\x1b[0m");
         if let Some(ref exp) = base.expire_time {
             let date = super::format_date(exp);
-            println!("  \x1b[36mExpires:\x1b[0m   \x1b[34m{}\x1b[0m", date);
+            styledln!("  \x1b[36mExpires:\x1b[0m   \x1b[34m{}\x1b[0m", date);
         }
         if let Some(dl) = base.download {
             let total = dl.total_assets.unwrap_or(0);
             let used = dl.assets.unwrap_or(0);
             if total > 0 {
-                println!(
+                styledln!(
                     "  \x1b[36mDownload:\x1b[0m  {} / {} used",
                     super::format_size(used),
                     super::format_size(total)
@@ -130,21 +130,21 @@ pub fn run(args: &[String]) -> Result<()> {
             let total = daily.total_assets.unwrap_or(0);
             let used = daily.assets.unwrap_or(0);
             if total > 0 {
-                println!(
+                styledln!(
                     "  \x1b[36mDaily:\x1b[0m     {} / {} used  \x1b[2m(resets in {})\x1b[0m",
                     super::format_size(used),
                     super::format_size(total),
                     fmt_hm(secs_to_daily_reset())
                 );
             } else {
-                println!("  \x1b[36mDaily:\x1b[0m     \x1b[2mno daily limit\x1b[0m");
+                styledln!("  \x1b[36mDaily:\x1b[0m     \x1b[2mno daily limit\x1b[0m");
             }
         }
         if let Some(ul) = base.upload {
             let total = ul.total_assets.unwrap_or(0);
             let used = ul.assets.unwrap_or(0);
             if total > 0 {
-                println!(
+                styledln!(
                     "  \x1b[36mUpload:\x1b[0m    {} / {} used",
                     super::format_size(used),
                     super::format_size(total)
@@ -155,7 +155,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let total = of.total_assets.unwrap_or(0);
             let used = of.assets.unwrap_or(0);
             if total > 0 {
-                println!(
+                styledln!(
                     "  \x1b[36mOffline:\x1b[0m   {} / {} used",
                     super::format_size(used),
                     super::format_size(total)

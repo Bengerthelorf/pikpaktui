@@ -94,9 +94,9 @@ pub(super) fn run_create(args: &[String]) -> Result<()> {
         }
         rows.push(row);
         if !json {
-            println!("\x1b[1;36m{url}\x1b[0m");
+            styledln!("\x1b[1;36m{url}\x1b[0m");
             if !result.pass_code.is_empty() {
-                println!(
+                styledln!(
                     "\x1b[33mPassword:\x1b[0m \x1b[1;33m{}\x1b[0m",
                     result.pass_code
                 );

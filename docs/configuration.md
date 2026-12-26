@@ -40,8 +40,8 @@ show_help_bar = true        # Bottom keybinding hint bar
 quota_bar_style = "bar"     # "bar" (visual bar) | "percent" (numeric %)
 
 # Browser
-columns = "auto"           # "auto" or a positive integer (4, 5, 6, ...)
-column_min_width = 28       # Minimum pane width in terminal cells; at least 16
+columns = "auto"           # "auto" (up to 3 panes) or a fixed positive count
+column_min_width = 28       # Terminal cells per pane, minimum 16 (40 in auto mode)
 inline_thumbnails = true   # Tiny image before filename; v toggles
 inline_thumbnail_size = "tiny"  # "tiny" | "small" | "medium" | "large"; [ / ] resize
 thumbnail_placeholders = true  # Reserve a grey image card while waiting or unavailable
