@@ -26,17 +26,19 @@ brew install Bengerthelorf/tap/pikpaktui
 ```
 
 ```bash [Cargo]
-cargo install pikpaktui
+cargo install --locked pikpaktui
 ```
 
 ```bash [從原始碼建置]
 git clone https://github.com/Bengerthelorf/pikpaktui.git
 cd pikpaktui
-cargo build --release
+cargo build --release --locked
 # 二進位檔位於 ./target/release/pikpaktui
 ```
 
 :::
+
+`--locked` 會使用發行時測試過的相依套件版本。安裝 v0.0.72 時若讓 Cargo 重新選擇相依套件，Kitty 原生縮圖旁的檔名可能在重繪時消失。
 
 預先編譯的二進位檔（含 Linux musl 靜態版）可至 [Releases 頁面](https://github.com/Bengerthelorf/pikpaktui/releases/latest)下載。
 
@@ -61,18 +63,17 @@ pikpaktui
 
 ## TUI 導覽
 
-TUI 會依終端機寬度自動調整：
-
-- 96 欄及以上：上層目錄 + 目前目錄 + 預覽
-- 64–95 欄：目前目錄 + 預覽
-- 64 欄以下：僅顯示目前目錄
+瀏覽器會隨終端機寬度即時重排。預設未滿 80 格時顯示一欄，80–155 格最多兩欄，156 格起最多三欄。寬螢幕會為目前資料夾保留更多空間，空白預覽欄會自動收合。
 
 ### 基本導覽
 
 | 按鍵 | 操作 |
 |------|------|
 | `j` / `k` 或 `↑` / `↓` | 上下移動游標 |
-| `Enter` | 進入資料夾 / 播放影片 |
+| `-` / `+` 或 `=` | 本次工作階段減少或增加一欄 |
+| `0` | 恢復自動分欄 |
+| `Ctrl+F` | 在目前資料夾尋找，↑↓ 切換，Enter 保留，Esc 回到原位置 |
+| `Enter` | 進入資料夾、開啟播放確認視窗、閱讀文字或檢視檔案詳細資料 |
 | `Backspace` | 返回上層目錄 |
 | `g` / `Home` | 跳至頂端 |
 | `G` / `End` | 跳至底部 |

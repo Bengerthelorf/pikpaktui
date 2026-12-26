@@ -59,8 +59,12 @@ brew install Bengerthelorf/tap/pikpaktui
 ### Cargo
 
 ```bash
-cargo install pikpaktui
+cargo install --locked pikpaktui
 ```
+
+`--locked` uses the dependency versions tested for the release. For v0.0.72,
+resolving newer dependencies can hide filenames beside native Kitty thumbnails
+when a pane redraws.
 
 ### Pre-built Binaries
 
@@ -73,7 +77,7 @@ Android clients can download the standalone arm64 JNI library from the same rele
 ```bash
 git clone https://github.com/Bengerthelorf/pikpaktui.git
 cd pikpaktui
-cargo build --release
+cargo build --release --locked
 ./target/release/pikpaktui
 ```
 
@@ -85,7 +89,11 @@ Launch the TUI — on first run a login form will appear:
 pikpaktui
 ```
 
-Or log in non-interactively for scripts and automation:
+The browser adjusts to the terminal width, up to three panes by default.
+Use `-` and `+` (or `=`) to change the count for this session and `0` to
+restore automatic sizing. Press `Ctrl+F` to find a name in the current folder.
+
+The `login` command also supports non-interactive use in scripts.
 
 ```bash
 pikpaktui login -u user@example.com -p yourpassword

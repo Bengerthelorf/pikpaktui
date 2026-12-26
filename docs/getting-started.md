@@ -11,6 +11,10 @@ Rust, no OpenSSL, no C deps.
 If you don't have it yet, head to [**install**](/install) first. This
 page assumes `pikpaktui` is on your `$PATH`.
 
+For Cargo installs, run `cargo install --locked pikpaktui` to use the
+dependencies tested for the release. With v0.0.72, newer dependencies can
+hide filenames next to native Kitty thumbnails during a redraw.
+
 ## First Launch — TUI
 
 Run with no arguments to open the interactive TUI:
@@ -26,6 +30,9 @@ to `~/.config/pikpaktui/session.json`.
 ![TUI main view](/images/main.jpeg)
 
 :::callout[Keys to know]{kind="info"}
+- `-` and `+` (or `=`) — change the pane count for this session
+- `0` — restore automatic sizing, with up to three panes
+- `Ctrl+F` — find a name in the current folder
 - `,` — open Settings
 - `h` — show the full help sheet
 - `?` — open the discoverable Actions menu

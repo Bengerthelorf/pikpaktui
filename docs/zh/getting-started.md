@@ -26,17 +26,19 @@ brew install Bengerthelorf/tap/pikpaktui
 ```
 
 ```bash [Cargo]
-cargo install pikpaktui
+cargo install --locked pikpaktui
 ```
 
 ```bash [从源码构建]
 git clone https://github.com/Bengerthelorf/pikpaktui.git
 cd pikpaktui
-cargo build --release
+cargo build --release --locked
 # 二进制文件位于 ./target/release/pikpaktui
 ```
 
 :::
+
+`--locked` 会使用发布时测试过的依赖版本。安装 v0.0.72 时如果让 Cargo 重新选择依赖，Kitty 原生缩略图旁的文件名可能在重绘时消失。
 
 预编译二进制（包含 Linux musl 静态版）可在 [Releases 页面](https://github.com/Bengerthelorf/pikpaktui/releases/latest)下载。
 
@@ -61,18 +63,17 @@ pikpaktui
 
 ## TUI 导航
 
-TUI 会根据终端宽度自适应：
-
-- 96 列及以上：上级目录 + 当前目录 + 预览
-- 64–95 列：当前目录 + 预览
-- 64 列以下：仅显示当前目录
+浏览器会随终端宽度实时重排。默认不足 80 格时显示一栏，80–155 格最多两栏，156 格起最多三栏。宽屏会给当前目录留出更多空间，空预览栏会自动收起。
 
 ### 基本导航
 
 | 按键 | 操作 |
 |------|------|
 | `j` / `k` 或 `↑` / `↓` | 上下移动光标 |
-| `Enter` | 进入文件夹 / 播放视频 |
+| `-` / `+` 或 `=` | 本次会话减少或增加一栏 |
+| `0` | 恢复自动分栏 |
+| `Ctrl+F` | 在当前目录查找，↑↓ 切换，Enter 保留，Esc 回到原位置 |
+| `Enter` | 进入文件夹、打开播放确认框、阅读文本或查看文件详情 |
 | `Backspace` | 返回上级目录 |
 | `g` / `Home` | 跳到顶部 |
 | `G` / `End` | 跳到底部 |
